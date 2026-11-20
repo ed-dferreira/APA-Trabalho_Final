@@ -5,6 +5,8 @@ import org.sbpo2025.challenge.ChallengeSolution;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Fachada do solver: orquestra a construção, a busca local e a conversão da
@@ -31,6 +33,7 @@ public class SolucionadorDeWave {
     private final int nItems;
     private final int waveSizeLB;
     private final int waveSizeUB;
+    private Solucao melhorSolucao;
 
     /**
      * Cria a fachada com os dados da instância recebidos do framework.
@@ -57,6 +60,62 @@ public class SolucionadorDeWave {
         this.nItems = nItems;
         this.waveSizeLB = waveSizeLB;
         this.waveSizeUB = waveSizeUB;
+    }
+
+    /**
+     * Converte a melhor solução já registrada para o formato do framework.
+     *
+     * @return solução pronta para {@code Challenge.writeOutput}
+     * @throws IllegalStateException se nenhuma solução tiver sido registrada
+     */
+    public ChallengeSolution paraChallengeSolution() {
+        if (melhorSolucao == null) {
+            throw new IllegalStateException("Nenhuma solução disponível para conversão.");
+        }
+        return paraChallengeSolution(melhorSolucao);
+    }
+
+    /**
+     * Converte uma solução interna para o formato do framework.
+     *
+     * <p>Os conjuntos usam {@link TreeSet} para ordem crescente e estável, sem
+     * duplicatas. Somente pedidos e corredores marcados são incluídos. O
+     * contrato de {@link ChallengeSolution} não é alterado.
+     *
+     * @param solucao solução interna a converter
+     * @return solução pronta para {@code Challenge.writeOutput}
+     * @throws IllegalArgumentException se a solução for nula
+     */
+    public ChallengeSolution paraChallengeSolution(Solucao solucao) {
+        if (solucao == null) {
+            throw new IllegalArgumentException("A solução não pode ser nula.");
+        }
+
+        Instancia instancia = solucao.instancia();
+        Set<Integer> pedidosSelecionados = new TreeSet<>();
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            if (solucao.pedidoSelecionado(pedido)) {
+                pedidosSelecionados.add(pedido);
+            }
+        }
+
+        Set<Integer> corredoresVisitados = new TreeSet<>();
+        for (int corredor = 0; corredor < instancia.numeroDeCorredores(); corredor++) {
+            if (solucao.corredorVisitado(corredor)) {
+                corredoresVisitados.add(corredor);
+            }
+        }
+
+        return new ChallengeSolution(pedidosSelecionados, corredoresVisitados);
+    }
+
+    /**
+     * Registra uma cópia da melhor solução para conversão posterior.
+     *
+     * @param solucao melhor solução encontrada, ou {@code null} para limpar
+     */
+    void registrarMelhorSolucao(Solucao solucao) {
+        this.melhorSolucao = solucao == null ? null : solucao.copiar();
     }
 
     /**
