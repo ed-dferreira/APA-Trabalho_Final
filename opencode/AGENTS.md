@@ -108,6 +108,9 @@ para cada item i: unidades pedidas pelos pedidos da wave ≤ unidades disponíve
 
 | Recurso | Caminho |
 | --- | --- |
+| Contrato congelado de entrada, saída, objetivo e restrições | `docs/contrato_problema.md` |
+| Referência de desempenho e metas (datasets A, B, X) | `docs/referencia_desempenho.md` |
+| Ambiente de build e execução (versões e comandos) | `docs/ambiente_build.md` |
 | Decisão de arquitetura que guia a solução | `docs/adr/base_a_ser_seguida.md` |
 | Descrição oficial do problema | `docs/pt_problem_description.pdf` |
 | Regulamento | `docs/pt_challenge_rules.pdf` |
@@ -117,6 +120,11 @@ para cada item i: unidades pedidas pelos pedidos da wave ≤ unidades disponíve
 
 O `checker.py` é a fonte de verdade para viabilidade e valor objetivo. Se o
 código e o checker discordarem, o código está errado.
+
+Antes de implementar qualquer lógica, leia `docs/contrato_problema.md`. Ele
+fixa o formato de entrada e saída, a função objetivo, as três famílias de
+restrições e os casos de borda. Alterações no contrato exigem autorização
+explícita do humano, pois `docs/` é somente leitura pela seção 2.2.
 
 ---
 
@@ -369,8 +377,11 @@ a saída.
 ### 7.1 Compilar
 
 ```bash
-mvn -q clean package
+./mvnw -q clean package
 ```
+
+Alternativa com Maven global: `mvn -q clean package`. O `run_challenge.py` chama
+`mvn` diretamente; mantenha o Maven no `PATH` para usá-lo.
 
 ### 7.2 Executar uma instância
 
@@ -407,7 +418,8 @@ Critérios:
 
 ## 8. Fluxo de trabalho do agente
 
-1. **Ler** este `AGENTS.md` e `docs/adr/base_a_ser_seguida.md`.
+1. **Ler** este `AGENTS.md`, `docs/contrato_problema.md` e
+   `docs/adr/base_a_ser_seguida.md`.
 2. **Explorar** o repositório e confirmar o estado atual antes de propor
    mudanças. Não presuma o conteúdo de arquivos.
 3. **Planejar** em português, em poucos passos, citando os arquivos que serão
