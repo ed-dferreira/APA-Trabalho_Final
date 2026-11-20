@@ -45,9 +45,66 @@ public class CoberturaDeCorredores {
         return true;
     }
 
+    /**
+     * Remove corredores visitados que se tornaram desnecessários para cobrir a
+     * demanda atual da solução.
+     *
+     * <p>Os corredores são testados em ordem crescente de índice. Para cada
+     * um, a oferta é subtraída; se a demanda continuar coberta, o corredor
+     * permanece removido. Caso contrário, a oferta é restaurada e o corredor
+     * continua na solução. O processo se repete até que uma passagem completa
+     * não remova nenhum corredor.
+     *
+     * <p>O total de unidades da wave não muda, e o número de corredores nunca
+     * aumenta. Por isso, quando a solução era viável, a remoção preserva a
+     * viabilidade e não piora o objetivo.
+     *
+     * @param solucao solução cujos corredores redundantes serão removidos
+     * @throws IllegalArgumentException se a solução for nula
+     */
+    public void removerRedundantes(Solucao solucao) {
+        if (solucao == null) {
+            throw new IllegalArgumentException("A solução não pode ser nula.");
+        }
+
+        boolean removeuCorredor;
+        do {
+            removeuCorredor = false;
+            int numeroDeCorredores = solucao.instancia().numeroDeCorredores();
+            for (int corredor = 0; corredor < numeroDeCorredores; corredor++) {
+                if (!solucao.corredorVisitado(corredor)) {
+                    continue;
+                }
+
+                solucao.removerCorredor(corredor);
+                if (remocaoQuebraCobertura(solucao, corredor)) {
+                    solucao.adicionarCorredor(corredor);
+                } else {
+                    removeuCorredor = true;
+                }
+            }
+        } while (removeuCorredor);
+    }
+
     private boolean existeDeficit(Solucao solucao) {
         Instancia instancia = solucao.instancia();
         for (int item = 0; item < instancia.nItens(); item++) {
+            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Verifica se a remoção de um corredor deixou algum de seus itens sem
+     * cobertura. Itens fora do corredor não têm a oferta alterada.
+     */
+    private boolean remocaoQuebraCobertura(Solucao solucao, int corredor) {
+        Instancia instancia = solucao.instancia();
+        int quantidadeDeItens = instancia.quantidadeDeItensDoCorredor(corredor);
+        for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+            int item = instancia.itemDoCorredor(corredor, posicao);
             if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
                 return true;
             }
