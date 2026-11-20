@@ -131,6 +131,44 @@ public final class Solucao {
     }
 
     /**
+     * Calcula a produtividade da wave: total de unidades dividido pelo número
+     * de corredores visitados.
+     *
+     * <p>Não reconstrói a solução; usa apenas os totais já mantidos. Retorna
+     * {@code 0.0} quando nenhum corredor foi visitado, inclusive no estado
+     * inicial vazio, evitando divisão por zero.
+     *
+     * @return objetivo da solução, ou {@code 0.0} sem corredores
+     */
+    public double objetivo() {
+        if (quantidadeCorredores == 0) {
+            return 0.0;
+        }
+        return (double) totalUnidades / quantidadeCorredores;
+    }
+
+    /**
+     * Verifica se a solução é viável segundo o contrato do problema.
+     *
+     * <p>A solução é viável quando o total de unidades está entre {@code LB} e
+     * {@code UB}, inclusive, e a demanda de cada item não supera a oferta
+     * acumulada pelos corredores visitados.
+     *
+     * @return {@code true} se a solução atende a todos os limites
+     */
+    public boolean viavel() {
+        if (totalUnidades < instancia.lb() || totalUnidades > instancia.ub()) {
+            return false;
+        }
+        for (int item = 0; item < demandaPorItem.length; item++) {
+            if (demandaPorItem[item] > ofertaPorItem[item]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Adiciona um pedido à wave e acumula sua demanda por item.
      *
      * <p>A cobertura de corredores não é alterada aqui; ela é responsabilidade
