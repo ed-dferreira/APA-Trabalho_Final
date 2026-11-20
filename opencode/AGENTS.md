@@ -450,6 +450,40 @@ Critérios:
 - copiar soluções de `best_solutions/` como saída do programa;
 - declarar sucesso sem rodar a verificação.
 
+### 8.3 Conventional Commits
+
+Todo commit deve seguir o padrão
+[Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+<tipo>(<escopo opcional>): <descrição>
+```
+
+Regras:
+
+- A descrição é escrita em português, no imperativo, com inicial minúscula e
+  sem ponto final.
+- Use um único tipo por commit: `feat`, `fix`, `docs`, `style`, `refactor`,
+  `perf`, `test`, `build`, `ci`, `chore` ou `revert`.
+- O escopo é opcional e identifica a parte alterada, por exemplo `core`,
+  `cobertura`, `solucao`, `instancia` ou `agentes`.
+- Cada commit deve conter uma mudança lógica e coesa; evite misturar refatoração,
+  correção e funcionalidade no mesmo commit.
+- Mudanças incompatíveis usam `!` após o tipo ou o escopo e um rodapé
+  `BREAKING CHANGE:` com a explicação.
+- Não use mensagens genéricas como `update`, `changes`, `wip` ou `ajustes`.
+
+Exemplos:
+
+```text
+feat(cobertura): adiciona seleção de corredores por déficit
+fix(solucao): impede oferta negativa ao remover corredor
+refactor(core): extrai cálculo de déficit para método privado
+test(core): cobre desempate pelo menor índice de corredor
+docs(agentes): padroniza mensagens de commit
+chore(build): atualiza wrapper do Maven
+```
+
 ---
 
 ## 9. Parâmetros iniciais sugeridos

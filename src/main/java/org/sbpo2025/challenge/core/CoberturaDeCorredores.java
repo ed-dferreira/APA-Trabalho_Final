@@ -11,6 +11,155 @@ package org.sbpo2025.challenge.core;
 public class CoberturaDeCorredores {
 
     /**
+     * Adiciona corredores até que a oferta cubra a demanda de todos os itens
+     * da solução.
+     *
+     * <p>A cada passo, entre os corredores ainda não visitados, escolhe o de
+     * maior pontuação Aisle-Centric para o déficit atual. Empates são
+     * resolvidos pelo menor índice de corredor. Corredores com pontuação zero
+     * nunca são adicionados. A busca de candidatos usa o índice de corredores
+     * por item, em vez de varrer todos os corredores do armazém.
+     *
+     * <p>Se nenhum corredor não visitado puder reduzir o déficit, nenhum
+     * corredor restante pode cobrir a demanda de todos os itens. Nesse caso, o
+     * método retorna {@code false}; os corredores já adicionados permanecem na
+     * solução, que continua consistente.
+     *
+     * @param solucao solução cuja demanda será coberta
+     * @return {@code true} se a demanda não excede a oferta em nenhum item;
+     *         {@code false} se o déficit não puder ser coberto
+     * @throws IllegalArgumentException se a solução for nula
+     */
+    public boolean completar(Solucao solucao) {
+        if (solucao == null) {
+            throw new IllegalArgumentException("A solução não pode ser nula.");
+        }
+
+        while (existeDeficit(solucao)) {
+            int corredor = selecionarMelhorCorredor(solucao);
+            if (corredor < 0) {
+                return false;
+            }
+            solucao.adicionarCorredor(corredor);
+        }
+        return true;
+    }
+
+    /**
+     * Remove corredores visitados que se tornaram desnecessários para cobrir a
+     * demanda atual da solução.
+     *
+     * <p>Os corredores são testados em ordem crescente de índice. Para cada
+     * um, a oferta é subtraída; se a demanda continuar coberta, o corredor
+     * permanece removido. Caso contrário, a oferta é restaurada e o corredor
+     * continua na solução. O processo se repete até que uma passagem completa
+     * não remova nenhum corredor.
+     *
+     * <p>O total de unidades da wave não muda, e o número de corredores nunca
+     * aumenta. Por isso, quando a solução era viável, a remoção preserva a
+     * viabilidade e não piora o objetivo.
+     *
+     * @param solucao solução cujos corredores redundantes serão removidos
+     * @throws IllegalArgumentException se a solução for nula
+     */
+    public void removerRedundantes(Solucao solucao) {
+        if (solucao == null) {
+            throw new IllegalArgumentException("A solução não pode ser nula.");
+        }
+
+        boolean removeuCorredor;
+        do {
+            removeuCorredor = false;
+            int numeroDeCorredores = solucao.instancia().numeroDeCorredores();
+            for (int corredor = 0; corredor < numeroDeCorredores; corredor++) {
+                if (!solucao.corredorVisitado(corredor)) {
+                    continue;
+                }
+
+                solucao.removerCorredor(corredor);
+                if (remocaoQuebraCobertura(solucao, corredor)) {
+                    solucao.adicionarCorredor(corredor);
+                } else {
+                    removeuCorredor = true;
+                }
+            }
+        } while (removeuCorredor);
+    }
+
+    private boolean existeDeficit(Solucao solucao) {
+        Instancia instancia = solucao.instancia();
+        for (int item = 0; item < instancia.nItens(); item++) {
+            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Verifica se a remoção de um corredor deixou algum de seus itens sem
+     * cobertura. Itens fora do corredor não têm a oferta alterada.
+     */
+    private boolean remocaoQuebraCobertura(Solucao solucao, int corredor) {
+        Instancia instancia = solucao.instancia();
+        int quantidadeDeItens = instancia.quantidadeDeItensDoCorredor(corredor);
+        for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+            int item = instancia.itemDoCorredor(corredor, posicao);
+            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Procura o corredor não visitado de maior pontuação para o déficit atual.
+     *
+     * @return índice do melhor corredor, ou {@code -1} se nenhum corredor
+     *         puder reduzir o déficit
+     */
+    private int selecionarMelhorCorredor(Solucao solucao) {
+        Instancia instancia = solucao.instancia();
+        int numeroDeCorredores = instancia.numeroDeCorredores();
+        int[] pontuacoes = new int[numeroDeCorredores];
+        boolean[] candidatoAvaliado = new boolean[numeroDeCorredores];
+        int[] candidatos = new int[numeroDeCorredores];
+        int quantidadeDeCandidatos = 0;
+
+        for (int item = 0; item < instancia.nItens(); item++) {
+            if (solucao.demandaPorItem(item) <= solucao.ofertaPorItem(item)) {
+                continue;
+            }
+            int quantidadeDeCorredores = instancia.quantidadeDeCorredoresComItem(item);
+            for (int posicao = 0; posicao < quantidadeDeCorredores; posicao++) {
+                int corredor = instancia.corredorComItem(item, posicao);
+                if (solucao.corredorVisitado(corredor) || candidatoAvaliado[corredor]) {
+                    continue;
+                }
+                candidatoAvaliado[corredor] = true;
+                pontuacoes[corredor] = pontuarCorredor(corredor, solucao);
+                candidatos[quantidadeDeCandidatos++] = corredor;
+            }
+        }
+
+        int melhorCorredor = -1;
+        int melhorPontuacao = 0;
+        for (int posicao = 0; posicao < quantidadeDeCandidatos; posicao++) {
+            int corredor = candidatos[posicao];
+            int pontuacao = pontuacoes[corredor];
+            if (pontuacao <= 0) {
+                continue;
+            }
+            if (pontuacao > melhorPontuacao
+                    || (pontuacao == melhorPontuacao && corredor < melhorCorredor)) {
+                melhorCorredor = corredor;
+                melhorPontuacao = pontuacao;
+            }
+        }
+        return melhorCorredor;
+    }
+
+    /**
      * Calcula o estoque útil de um corredor para o déficit atual da solução.
      *
      * <p>Para cada item do corredor que ainda tem déficit, soma
