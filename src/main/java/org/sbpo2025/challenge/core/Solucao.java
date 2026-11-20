@@ -195,7 +195,13 @@ public final class Solucao {
     /**
      * Remove um pedido da wave e desconta sua demanda por item.
      *
+     * <p>A remoção só é aplicada depois de validar todos os itens do pedido.
+     * Assim, se o estado estiver inconsistente, nenhum item fica negativo e a
+     * solução não fica parcialmente alterada.
+     *
      * @param pedido identificador do pedido
+     * @throws IllegalStateException se o pedido não estiver selecionado ou se a
+     *                               remoção deixaria algum item negativo
      */
     public void removerPedido(int pedido) {
         validarPedido(pedido);
@@ -203,8 +209,17 @@ public final class Solucao {
             throw new IllegalStateException("O pedido " + pedido + " não está selecionado.");
         }
 
-        pedidosSelecionados[pedido] = false;
         int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
+        for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+            int item = instancia.itemDoPedido(pedido, posicao);
+            int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
+            if (demandaPorItem[item] < quantidade) {
+                throw new IllegalStateException(
+                        "Remover o pedido " + pedido + " deixaria o item " + item + " negativo.");
+            }
+        }
+
+        pedidosSelecionados[pedido] = false;
         for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
             int item = instancia.itemDoPedido(pedido, posicao);
             int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
