@@ -1,37 +1,72 @@
 package org.sbpo2025.challenge.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.SplittableRandom;
 
 /**
- * Construção Aisle-Centric com GRASP reativo: avalia pedidos candidatos e
- * monta a lista restrita de candidatos (RCL).
+ * Construção Aisle-Centric com GRASP reativo (R-GRASP): avalia pedidos candidatos,
+ * monta a lista restrita de candidatos (RCL) e ajusta dinamicamente as probabilidades
+ * das estratégias de pontuação conforme a qualidade média obtida.
  *
- * <p>A classe concentra a avaliação dos pedidos candidatos e a montagem da
- * RCL. A pontuação combina três medidas calculadas contra o estado atual da
- * solução:
- *
+ * <p>As estratégias ponderam os três componentes da medida Aisle-Centric:
  * <ul>
- *   <li><b>ganho</b>: unidades do pedido que ainda cabem no limite superior;</li>
- *   <li><b>custo</b>: estimativa de quantos corredores novos o pedido exige;</li>
- *   <li><b>sinergia</b>: unidades do pedido já cobertas pela folga dos
- *       corredores visitados.</li>
+ *   <li><b>ganho</b>: unidades do pedido que cabem no limite superior;</li>
+ *   <li><b>custo</b>: estimativa de novos corredores necessários;</li>
+ *   <li><b>sinergia</b>: unidades do pedido já cobertas pela folga atual.</li>
  * </ul>
- *
- * <p>A estimativa de custo usa apenas a maior quantidade de cada item em um
- * único corredor, pré-calculada uma vez. Assim, a avaliação de cada pedido é
- * linear no número de itens do pedido e barata para o laço de construção.
  */
 public class ConstrutorRGRASP {
 
     private static final int CUSTO_INVIAVEL = Integer.MAX_VALUE;
+    private static final double PISO_MINIMO = 0.05;
+
+    /** Estratégias de ponderação usadas pelo R-GRASP para pontuar pedidos. */
+    public enum Estrategia {
+        GANHO_DE_UNIDADES("Mais unidades", 2.0, 0.5, 0.5),
+        CUSTO_DE_CORREDORES("Menos corredores novos", 0.5, 2.0, 0.5),
+        SINERGIA("Melhor sinergia", 0.5, 0.5, 2.0);
+
+        private final String descricao;
+        private final double pesoGanho;
+        private final double pesoCusto;
+        private final double pesoSinergia;
+
+        Estrategia(String descricao, double pesoGanho, double pesoCusto, double pesoSinergia) {
+            this.descricao = descricao;
+            this.pesoGanho = pesoGanho;
+            this.pesoCusto = pesoCusto;
+            this.pesoSinergia = pesoSinergia;
+        }
+
+        public String descricao() {
+            return descricao;
+        }
+
+        public double pesoGanho() {
+            return pesoGanho;
+        }
+
+        public double pesoCusto() {
+            return pesoCusto;
+        }
+
+        public double pesoSinergia() {
+            return pesoSinergia;
+        }
+    }
 
     private final Instancia instancia;
     private final int[] maiorQuantidadePorItem;
     private final CoberturaDeCorredores cobertura;
     private final SplittableRandom aleatorioPadrao;
+
+    private final double[] probabilidades;
+    private final double[] somaQualidades;
+    private final int[] contagemUso;
+    private int totalExecucoes;
 
     /**
      * Cria o construtor para uma instância com cobertura e semente padrão.
@@ -79,6 +114,98 @@ public class ConstrutorRGRASP {
         this.cobertura = cobertura;
         this.aleatorioPadrao = aleatorio;
         this.maiorQuantidadePorItem = calcularMaiorQuantidadePorItem(instancia);
+
+        int numEstrategias = Estrategia.values().length;
+        this.probabilidades = new double[numEstrategias];
+        this.somaQualidades = new double[numEstrategias];
+        this.contagemUso = new int[numEstrategias];
+        Arrays.fill(this.probabilidades, 1.0 / numEstrategias);
+    }
+
+    /**
+     * Sorteia uma estratégia de construção baseando-se nas probabilidades atuais do R-GRASP.
+     *
+     * @param aleatorio gerador aleatório
+     * @return estratégia selecionada
+     */
+    public Estrategia selecionarEstrategia(SplittableRandom aleatorio) {
+        double sorteio = aleatorio.nextDouble();
+        double acumulado = 0.0;
+        for (int i = 0; i < probabilidades.length; i++) {
+            acumulado += probabilidades[i];
+            if (sorteio <= acumulado || i == probabilidades.length - 1) {
+                return Estrategia.values()[i];
+            }
+        }
+        return Estrategia.values()[0];
+    }
+
+    /**
+     * Registra a qualidade (valor objetivo) obtida por uma estratégia e atualiza os pesos se atingir o intervalo.
+     *
+     * @param estrategia estratégia utilizada
+     * @param qualidade  objetivo alcançado
+     */
+    public void registrarResultado(Estrategia estrategia, double qualidade) {
+        int idx = estrategia.ordinal();
+        somaQualidades[idx] += qualidade;
+        contagemUso[idx]++;
+        totalExecucoes++;
+
+        if (totalExecucoes % Parametros.INTERVALO_ATUALIZACAO_PESOS == 0) {
+            atualizarPesos();
+        }
+    }
+
+    /**
+     * Atualiza as probabilidades de escolha de cada estratégia do R-GRASP
+     * proporcionalmente à qualidade média observada, garantindo piso mínimo.
+     */
+    public void atualizarPesos() {
+        double melhorMedia = 0.0;
+        double[] medias = new double[Estrategia.values().length];
+        for (int i = 0; i < medias.length; i++) {
+            if (contagemUso[i] > 0) {
+                medias[i] = somaQualidades[i] / contagemUso[i];
+            } else {
+                medias[i] = 1.0;
+            }
+            if (medias[i] > melhorMedia) {
+                melhorMedia = medias[i];
+            }
+        }
+
+        if (melhorMedia <= 0.0) {
+            Arrays.fill(probabilidades, 1.0 / probabilidades.length);
+            return;
+        }
+
+        double soma = 0.0;
+        for (int i = 0; i < probabilidades.length; i++) {
+            double relativo = medias[i] / melhorMedia;
+            probabilidades[i] = Math.max(PISO_MINIMO, relativo * relativo);
+            soma += probabilidades[i];
+        }
+
+        for (int i = 0; i < probabilidades.length; i++) {
+            probabilidades[i] /= soma;
+        }
+    }
+
+    /** Probabilidade atual associada à estratégia. */
+    public double probabilidade(Estrategia estrategia) {
+        return probabilidades[estrategia.ordinal()];
+    }
+
+    /** Média histórica de qualidade das soluções geradas pela estratégia. */
+    public double mediaQualidade(Estrategia estrategia) {
+        int idx = estrategia.ordinal();
+        return contagemUso[idx] == 0 ? 0.0 : somaQualidades[idx] / contagemUso[idx];
+    }
+
+    /** Quantidade de vezes em que a estratégia foi utilizada. */
+    public int contagemUso(Estrategia estrategia) {
+        return contagemUso[estrategia.ordinal()];
     }
 
     /**
@@ -91,20 +218,32 @@ public class ConstrutorRGRASP {
     }
 
     /**
-     * Constrói uma solução inicial viável priorizando corredores com estoque útil
-     * e respeitando os limites inferior e superior de tamanho da wave.
-     *
-     * <p>A cada iteração, pedidos candidatos da RCL são adicionados e a cobertura
-     * dinâmica de corredores é acionada. Tentativas inviáveis ou que estouram
-     * o limite superior são descartadas. Ao final, corredores redundantes são eliminados.
+     * Constrói uma solução inicial viável sorteando uma estratégia com as probabilidades do R-GRASP.
      *
      * @param aleatorio gerador determinístico de números aleatórios
-     * @return solução viável respeitando LB e UB quando a instância permitir
-     * @throws IllegalArgumentException se o gerador for nulo
+     * @return solução viável
      */
     public Solucao construir(SplittableRandom aleatorio) {
         if (aleatorio == null) {
             throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
+        }
+        Estrategia estrategia = selecionarEstrategia(aleatorio);
+        return construir(aleatorio, estrategia);
+    }
+
+    /**
+     * Constrói uma solução inicial viável utilizando uma estratégia específica de pontuação.
+     *
+     * @param aleatorio  gerador aleatório
+     * @param estrategia estratégia de ponderação
+     * @return solução viável respeitando LB e UB
+     */
+    public Solucao construir(SplittableRandom aleatorio, Estrategia estrategia) {
+        if (aleatorio == null) {
+            throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
+        }
+        if (estrategia == null) {
+            estrategia = Estrategia.GANHO_DE_UNIDADES;
         }
 
         Solucao solucao = new Solucao(instancia);
@@ -112,7 +251,7 @@ public class ConstrutorRGRASP {
 
         // Fase 1: garantir o fechamento de LB (e evitar solução vazia se LB == 0)
         while (solucao.totalUnidades() < instancia.lb() || solucao.vazia()) {
-            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha);
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia);
             if (rcl.isEmpty()) {
                 break;
             }
@@ -132,7 +271,7 @@ public class ConstrutorRGRASP {
 
         // Fase 2: continuar agregando pedidos enquanto melhorar o objetivo sem estourar UB
         while (solucao.totalUnidades() < instancia.ub()) {
-            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha);
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia);
             if (rcl.isEmpty()) {
                 break;
             }
@@ -167,6 +306,9 @@ public class ConstrutorRGRASP {
 
         // Limpeza final de corredores que se tornaram redundantes
         cobertura.removerRedundantes(solucao);
+
+        // Registra o desempenho para o mecanismo reativo do R-GRASP
+        registrarResultado(estrategia, solucao.objetivo());
 
         return solucao;
     }
@@ -209,32 +351,38 @@ public class ConstrutorRGRASP {
     }
 
     /**
-     * Monta a lista restrita de candidatos com os melhores pedidos que ainda
-     * cabem no limite superior da wave.
-     *
-     * <p>Pedidos já selecionados e pedidos cujo total de unidades ultrapassa o
-     * espaço restante são descartados. A lista contém
-     * {@link Parametros#TAMANHO_RCL} dos candidatos, com pelo menos um pedido
-     * quando existe candidato. Empates são resolvidos pelo menor índice de
-     * pedido.
+     * Monta a lista restrita de candidatos com os melhores pedidos que ainda cabem no UB.
      *
      * @param solucao solução em construção
-     * @return índices dos pedidos na RCL, do melhor para o pior
-     * @throws IllegalArgumentException se a solução for nula ou pertencer a
-     *                                  outra instância
+     * @return índices dos pedidos na RCL
      */
     public List<Integer> montarListaRestrita(Solucao solucao) {
-        return montarListaRestrita(solucao, null);
+        return montarListaRestrita(solucao, null, null);
     }
 
     /**
-     * Monta a lista restrita de candidatos desconsiderando pedidos marcados como excluídos.
+     * Monta a lista restrita de candidatos desconsiderando pedidos excluídos.
      *
      * @param solucao          solução em construção
      * @param pedidosExcluidos vetor indicando pedidos a ignorar, ou {@code null}
      * @return índices dos pedidos na RCL
      */
     public List<Integer> montarListaRestrita(Solucao solucao, boolean[] pedidosExcluidos) {
+        return montarListaRestrita(solucao, pedidosExcluidos, null);
+    }
+
+    /**
+     * Monta a lista restrita de candidatos utilizando uma estratégia de pontuação específica.
+     *
+     * @param solucao          solução em construção
+     * @param pedidosExcluidos vetor indicando pedidos a ignorar, ou {@code null}
+     * @param estrategia       estratégia de ponderação
+     * @return índices dos pedidos na RCL
+     */
+    public List<Integer> montarListaRestrita(
+            Solucao solucao,
+            boolean[] pedidosExcluidos,
+            Estrategia estrategia) {
         validarSolucao(solucao);
 
         int espacoRestante = instancia.ub() - solucao.totalUnidades();
@@ -256,7 +404,7 @@ public class ConstrutorRGRASP {
                 continue;
             }
 
-            candidatos.add(avaliarPedido(pedido, solucao, espacoRestante));
+            candidatos.add(avaliarPedido(pedido, solucao, espacoRestante, estrategia));
         }
 
         if (candidatos.isEmpty()) {
@@ -280,17 +428,23 @@ public class ConstrutorRGRASP {
     /**
      * Calcula a pontuação de um pedido para o estado atual da solução.
      *
-     * <p>Pedidos já selecionados ou que não cabem no espaço restante recebem
-     * pontuação zero e não entram na RCL. A pontuação é
-     * {@code ganho / (1 + custo) + sinergia}.
-     *
      * @param pedido  identificador do pedido
      * @param solucao solução em construção
      * @return pontuação do pedido
-     * @throws IllegalArgumentException se a solução for nula, pertencer a
-     *                                  outra instância ou o pedido for inválido
      */
     public double pontuarPedido(int pedido, Solucao solucao) {
+        return pontuarPedido(pedido, solucao, null);
+    }
+
+    /**
+     * Calcula a pontuação de um pedido considerando uma estratégia específica.
+     *
+     * @param pedido     identificador do pedido
+     * @param solucao    solução em construção
+     * @param estrategia estratégia de ponderação
+     * @return pontuação do pedido
+     */
+    public double pontuarPedido(int pedido, Solucao solucao, Estrategia estrategia) {
         validarSolucao(solucao);
 
         int espacoRestante = instancia.ub() - solucao.totalUnidades();
@@ -300,10 +454,14 @@ public class ConstrutorRGRASP {
                 || totalDoPedido > espacoRestante) {
             return 0.0;
         }
-        return avaliarPedido(pedido, solucao, espacoRestante).pontuacao();
+        return avaliarPedido(pedido, solucao, espacoRestante, estrategia).pontuacao();
     }
 
-    private Candidato avaliarPedido(int pedido, Solucao solucao, int espacoRestante) {
+    private Candidato avaliarPedido(
+            int pedido,
+            Solucao solucao,
+            int espacoRestante,
+            Estrategia estrategia) {
         int ganho = Math.min(instancia.totalPorPedido(pedido), espacoRestante);
         int sinergia = 0;
         int custo = 0;
@@ -334,7 +492,12 @@ public class ConstrutorRGRASP {
         if (custoInviavel) {
             custo = CUSTO_INVIAVEL;
         }
-        double pontuacao = (double) ganho / (1.0 + custo) + sinergia;
+
+        double wGanho = estrategia != null ? estrategia.pesoGanho() : 1.0;
+        double wCusto = estrategia != null ? estrategia.pesoCusto() : 1.0;
+        double wSinergia = estrategia != null ? estrategia.pesoSinergia() : 1.0;
+
+        double pontuacao = (wGanho * ganho) / (1.0 + wCusto * custo) + (wSinergia * sinergia);
         return new Candidato(pedido, pontuacao);
     }
 
