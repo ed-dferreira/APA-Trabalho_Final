@@ -3,6 +3,7 @@ package org.sbpo2025.challenge.core;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.SplittableRandom;
 
 /**
  * Construção Aisle-Centric com GRASP reativo: avalia pedidos candidatos e
@@ -29,19 +30,182 @@ public class ConstrutorRGRASP {
 
     private final Instancia instancia;
     private final int[] maiorQuantidadePorItem;
+    private final CoberturaDeCorredores cobertura;
+    private final SplittableRandom aleatorioPadrao;
 
     /**
-     * Cria o construtor para uma instância.
+     * Cria o construtor para uma instância com cobertura e semente padrão.
      *
      * @param instancia dados esparsos da instância
      * @throws IllegalArgumentException se a instância for nula
      */
     public ConstrutorRGRASP(Instancia instancia) {
+        this(instancia, new CoberturaDeCorredores(), new SplittableRandom(42L));
+    }
+
+    /**
+     * Cria o construtor para uma instância com cobertura customizada.
+     *
+     * @param instancia dados esparsos da instância
+     * @param cobertura estratégia de cobertura de corredores
+     * @throws IllegalArgumentException se algum parâmetro for nulo
+     */
+    public ConstrutorRGRASP(Instancia instancia, CoberturaDeCorredores cobertura) {
+        this(instancia, cobertura, new SplittableRandom(42L));
+    }
+
+    /**
+     * Cria o construtor para uma instância com cobertura e gerador aleatório customizados.
+     *
+     * @param instancia dados esparsos da instância
+     * @param cobertura estratégia de cobertura de corredores
+     * @param aleatorio gerador de números aleatórios
+     * @throws IllegalArgumentException se algum parâmetro for nulo
+     */
+    public ConstrutorRGRASP(
+            Instancia instancia,
+            CoberturaDeCorredores cobertura,
+            SplittableRandom aleatorio) {
         if (instancia == null) {
             throw new IllegalArgumentException("A instância não pode ser nula.");
         }
+        if (cobertura == null) {
+            throw new IllegalArgumentException("A cobertura não pode ser nula.");
+        }
+        if (aleatorio == null) {
+            throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
+        }
         this.instancia = instancia;
+        this.cobertura = cobertura;
+        this.aleatorioPadrao = aleatorio;
         this.maiorQuantidadePorItem = calcularMaiorQuantidadePorItem(instancia);
+    }
+
+    /**
+     * Constrói uma solução inicial viável com o gerador padrão.
+     *
+     * @return solução construída
+     */
+    public Solucao construir() {
+        return construir(aleatorioPadrao);
+    }
+
+    /**
+     * Constrói uma solução inicial viável priorizando corredores com estoque útil
+     * e respeitando os limites inferior e superior de tamanho da wave.
+     *
+     * <p>A cada iteração, pedidos candidatos da RCL são adicionados e a cobertura
+     * dinâmica de corredores é acionada. Tentativas inviáveis ou que estouram
+     * o limite superior são descartadas. Ao final, corredores redundantes são eliminados.
+     *
+     * @param aleatorio gerador determinístico de números aleatórios
+     * @return solução viável respeitando LB e UB quando a instância permitir
+     * @throws IllegalArgumentException se o gerador for nulo
+     */
+    public Solucao construir(SplittableRandom aleatorio) {
+        if (aleatorio == null) {
+            throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
+        }
+
+        Solucao solucao = new Solucao(instancia);
+        boolean[] pedidosComFalha = new boolean[instancia.numeroDePedidos()];
+
+        // Fase 1: garantir o fechamento de LB (e evitar solução vazia se LB == 0)
+        while (solucao.totalUnidades() < instancia.lb() || solucao.vazia()) {
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha);
+            if (rcl.isEmpty()) {
+                break;
+            }
+
+            int posicao = aleatorio.nextInt(rcl.size());
+            int pedido = rcl.get(posicao);
+
+            Solucao tentativa = solucao.copiar();
+            tentativa.adicionarPedido(pedido);
+
+            if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
+                solucao = tentativa;
+            } else {
+                pedidosComFalha[pedido] = true;
+            }
+        }
+
+        // Fase 2: continuar agregando pedidos enquanto melhorar o objetivo sem estourar UB
+        while (solucao.totalUnidades() < instancia.ub()) {
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha);
+            if (rcl.isEmpty()) {
+                break;
+            }
+
+            int posicao = aleatorio.nextInt(rcl.size());
+            int pedido = rcl.get(posicao);
+
+            Solucao tentativa = solucao.copiar();
+            tentativa.adicionarPedido(pedido);
+
+            if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
+                cobertura.removerRedundantes(tentativa);
+                if (tentativa.objetivo() >= solucao.objetivo()) {
+                    solucao = tentativa;
+                } else {
+                    pedidosComFalha[pedido] = true;
+                }
+            } else {
+                pedidosComFalha[pedido] = true;
+            }
+        }
+
+        // Se total ainda for menor que LB, aciona tentativa de reparo para fechar LB
+        if (solucao.totalUnidades() < instancia.lb()) {
+            solucao = repararParaAtingirLB(solucao, pedidosComFalha);
+        }
+
+        // Se por qualquer eventualidade total > UB, remove pedidos excedentes
+        if (solucao.totalUnidades() > instancia.ub()) {
+            podarParaRespeitarUB(solucao);
+        }
+
+        // Limpeza final de corredores que se tornaram redundantes
+        cobertura.removerRedundantes(solucao);
+
+        return solucao;
+    }
+
+    private Solucao repararParaAtingirLB(Solucao solucao, boolean[] pedidosComFalha) {
+        int espacoRestante = instancia.ub() - solucao.totalUnidades();
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            if (solucao.pedidoSelecionado(pedido) || pedidosComFalha[pedido]) {
+                continue;
+            }
+            int totalDoPedido = instancia.totalPorPedido(pedido);
+            if (totalDoPedido <= 0 || totalDoPedido > espacoRestante) {
+                continue;
+            }
+
+            Solucao tentativa = solucao.copiar();
+            tentativa.adicionarPedido(pedido);
+            if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
+                solucao = tentativa;
+                espacoRestante = instancia.ub() - solucao.totalUnidades();
+                if (solucao.totalUnidades() >= instancia.lb()) {
+                    break;
+                }
+            } else {
+                pedidosComFalha[pedido] = true;
+            }
+        }
+        return solucao;
+    }
+
+    private void podarParaRespeitarUB(Solucao solucao) {
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            if (solucao.totalUnidades() <= instancia.ub()) {
+                break;
+            }
+            if (solucao.pedidoSelecionado(pedido)) {
+                solucao.removerPedido(pedido);
+            }
+        }
     }
 
     /**
@@ -60,6 +224,17 @@ public class ConstrutorRGRASP {
      *                                  outra instância
      */
     public List<Integer> montarListaRestrita(Solucao solucao) {
+        return montarListaRestrita(solucao, null);
+    }
+
+    /**
+     * Monta a lista restrita de candidatos desconsiderando pedidos marcados como excluídos.
+     *
+     * @param solucao          solução em construção
+     * @param pedidosExcluidos vetor indicando pedidos a ignorar, ou {@code null}
+     * @return índices dos pedidos na RCL
+     */
+    public List<Integer> montarListaRestrita(Solucao solucao, boolean[] pedidosExcluidos) {
         validarSolucao(solucao);
 
         int espacoRestante = instancia.ub() - solucao.totalUnidades();
@@ -70,6 +245,9 @@ public class ConstrutorRGRASP {
         List<Candidato> candidatos = new ArrayList<>();
         for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
             if (solucao.pedidoSelecionado(pedido)) {
+                continue;
+            }
+            if (pedidosExcluidos != null && pedido < pedidosExcluidos.length && pedidosExcluidos[pedido]) {
                 continue;
             }
 
