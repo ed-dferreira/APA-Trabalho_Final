@@ -54,6 +54,7 @@ public class BuscaLocal {
 
     private final int[] prazoTabuPedido;
     private final double[] historicoLAHC;
+    private int posicaoHistorico; // índice circular do histórico LAHC
     private int iteracaoAtual;
     private double melhorObjetivoGlobal;
 
@@ -87,6 +88,9 @@ public class BuscaLocal {
         this.corredoresRemovidosAuxiliar = new int[instancia.numeroDeCorredores()];
         this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
         this.historicoLAHC = new double[Parametros.TAMANHO_HISTORICO_LAHC];
+        this.posicaoHistorico = 0;
+        // inicializa todo o histórico com o pior objetivo possível (será sobrescrito ao iniciar a busca)
+        java.util.Arrays.fill(this.historicoLAHC, Double.NEGATIVE_INFINITY);
         this.melhorObjetivoGlobal = Double.NEGATIVE_INFINITY;
     }
 
