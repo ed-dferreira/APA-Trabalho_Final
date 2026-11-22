@@ -4,6 +4,7 @@ import org.apache.commons.lang3.time.StopWatch;
 import org.sbpo2025.challenge.ChallengeSolution;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
@@ -181,6 +182,7 @@ public class SolucionadorDeWave {
 
         Solucao melhorGlobal = null;
         double melhorObjetivo = -1.0;
+        long iteracoes = 0;
 
         // Laço principal: constrói e melhora enquanto houver tempo
         while (tempoDisponivel(cronometro)) {
@@ -195,6 +197,12 @@ public class SolucionadorDeWave {
                     melhorObjetivo = objetivo;
                     melhorGlobal = construida.copiar();
                 }
+            }
+
+            iteracoes++;
+            if (Parametros.LOG_METRICAS
+                    && (iteracoes == 1 || iteracoes % Parametros.INTERVALO_LOG_METRICAS == 0)) {
+                registrarMetricas(cronometro, melhorObjetivo, melhorGlobal, iteracoes);
             }
 
             // Verificação de tempo a cada iteração do laço principal
@@ -326,6 +334,25 @@ public class SolucionadorDeWave {
     private boolean tempoDisponivel(StopWatch cronometro) {
         long decorrido = cronometro.getTime(TimeUnit.MILLISECONDS);
         return decorrido < (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS);
+    }
+
+    /**
+     * Registra métricas opcionais em stderr, fora dos laços internos.
+     */
+    private void registrarMetricas(
+            StopWatch cronometro,
+            double melhorObjetivo,
+            Solucao melhorSolucao,
+            long iteracoes) {
+        long tempoDecorridoMs = cronometro.getTime(TimeUnit.MILLISECONDS);
+        int corredores = melhorSolucao == null ? 0 : melhorSolucao.quantidadeCorredores();
+        System.err.printf(
+                Locale.ROOT,
+                "[metricas] tempo=%d ms melhor_objetivo=%.4f corredores=%d iteracoes=%d%n",
+                tempoDecorridoMs,
+                melhorObjetivo,
+                corredores,
+                iteracoes);
     }
 
     // ── Busca local com controle de tempo ───────────────────────────────
