@@ -1,8 +1,10 @@
 package org.sbpo2025.challenge.core;
 
+import java.util.Arrays;
+
 /**
- * Busca local com movimentos na vizinhança de pedidos (adicionar, remover e trocar),
- * mantendo a cobertura de corredores atualizada e avaliando movimentos de forma incremental.
+ * Busca local com movimentos incrementais na vizinhança de pedidos e memória
+ * Busca Tabu/LAHC.
  *
  * <p>Para manter alta performance e baixa pressão sobre o Garbage Collector, as
  * avaliações de movimentos não alocam vetores proporcionais a {@code nItens}; elas
@@ -50,6 +52,11 @@ public class BuscaLocal {
     private final int[] corredoresAdicionadosAuxiliar;
     private final int[] corredoresRemovidosAuxiliar;
 
+    private final int[] prazoTabuPedido;
+    private final double[] historicoLAHC;
+    private int iteracaoAtual;
+    private double melhorObjetivoGlobal;
+
     /**
      * Cria a busca local para uma instância com cobertura padrão.
      *
@@ -78,6 +85,9 @@ public class BuscaLocal {
         this.cobertura = cobertura;
         this.corredoresAdicionadosAuxiliar = new int[instancia.numeroDeCorredores()];
         this.corredoresRemovidosAuxiliar = new int[instancia.numeroDeCorredores()];
+        this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
+        this.historicoLAHC = new double[Parametros.TAMANHO_HISTORICO_LAHC];
+        this.melhorObjetivoGlobal = Double.NEGATIVE_INFINITY;
     }
 
     /** Instância associada a esta busca local. */
@@ -410,6 +420,82 @@ public class BuscaLocal {
 
         return new Movimento(
                 TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, deltaCorredores, novoObj, finalViavel);
+    }
+
+    /** Verifica se o pedido está proibido de ser adicionado na iteração atual. */
+    public boolean estaTabu(int pedido) {
+        validarPedidoTabu(pedido);
+        return iteracaoAtual < prazoTabuPedido[pedido];
+    }
+
+    /** Permite quebrar uma proibição tabu quando o movimento supera o melhor global. */
+    public boolean satisfazAspiracao(double objetivoCandidato) {
+        return objetivoCandidato > melhorObjetivoGlobal;
+    }
+
+    /** Verifica se o pedido pode ser movido, considerando tabu e aspiração. */
+    public boolean movimentoPermitido(int pedido, double objetivoCandidato) {
+        return !estaTabu(pedido) || satisfazAspiracao(objetivoCandidato);
+    }
+
+    /** Marca o pedido removido como tabu pelo tenure configurado. */
+    public void marcarTabuAoRemover(int pedido) {
+        validarPedidoTabu(pedido);
+        prazoTabuPedido[pedido] = iteracaoAtual + Parametros.TENURE_TABU;
+    }
+
+    /** Libera a proibição tabu do pedido adicionado. */
+    public void limparTabuAoAdicionar(int pedido) {
+        validarPedidoTabu(pedido);
+        prazoTabuPedido[pedido] = 0;
+    }
+
+    /** Verifica a aceitação LAHC contra o valor armazenado para esta iteração. */
+    public boolean aceitoLAHC(double objetivoCandidato) {
+        int posicao = iteracaoAtual % Parametros.TAMANHO_HISTORICO_LAHC;
+        return objetivoCandidato >= historicoLAHC[posicao];
+    }
+
+    /** Atualiza o histórico LAHC com o objetivo do estado atual. */
+    public void atualizarHistoricoLAHC(double objetivoEstadoAtual) {
+        int posicao = iteracaoAtual % Parametros.TAMANHO_HISTORICO_LAHC;
+        historicoLAHC[posicao] = objetivoEstadoAtual;
+    }
+
+    /** Avança o contador após concluir uma iteração da busca. */
+    public void avancarIteracao() {
+        iteracaoAtual++;
+    }
+
+    /** Registra um novo melhor objetivo global, se houver. */
+    public boolean atualizarMelhorGlobal(double objetivoCandidato) {
+        if (objetivoCandidato > melhorObjetivoGlobal) {
+            melhorObjetivoGlobal = objetivoCandidato;
+            return true;
+        }
+        return false;
+    }
+
+    /** Limpa a memória tabu e LAHC, preservando o contador e o melhor global. */
+    public void reiniciarMemoriaDeCurtoPrazo() {
+        Arrays.fill(prazoTabuPedido, 0);
+        Arrays.fill(historicoLAHC, 0.0);
+    }
+
+    /** Retorna a iteração atual da busca. */
+    public int getIteracaoAtual() {
+        return iteracaoAtual;
+    }
+
+    /** Retorna o melhor objetivo global registrado até agora. */
+    public double getMelhorObjetivoGlobal() {
+        return melhorObjetivoGlobal;
+    }
+
+    private void validarPedidoTabu(int pedido) {
+        if (pedido < 0 || pedido >= prazoTabuPedido.length) {
+            throw new IllegalArgumentException("Pedido fora do intervalo da instância: " + pedido);
+        }
     }
 
     private boolean existeDeficitLocal(Solucao solucao) {
