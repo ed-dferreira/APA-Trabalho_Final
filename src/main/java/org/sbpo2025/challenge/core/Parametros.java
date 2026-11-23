@@ -44,6 +44,9 @@ public final class Parametros {
     /** Intervalo alternativo de atualização dos pesos reativos do R-GRASP. */
     public static final int INTERVALO_ATUALIZACAO_PESOS_RGRASP = 50;
 
+    /** Tempo máximo dedicado à busca local por iteração do R-GRASP, em milissegundos. */
+    public static final long TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS = 2_000L;
+
     private Parametros() {
     }
 }
