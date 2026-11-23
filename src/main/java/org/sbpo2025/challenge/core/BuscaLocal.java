@@ -2,16 +2,14 @@ package org.sbpo2025.challenge.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 /**
  * Busca local combinando Tabu Search e Late Acceptance Hill Climbing (LAHC).
  */
 public class BuscaLocal {
-
-    // -------------------------------------------------------------------------
-    // Tipos internos
-    // -------------------------------------------------------------------------
 
     /** Tipos de movimentos explorados na vizinhança de pedidos. */
     public enum TipoMovimento {
@@ -34,10 +32,6 @@ public class BuscaLocal {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Campos
-    // -------------------------------------------------------------------------
-
     private final Instancia instancia;
     private final CoberturaDeCorredores cobertura;
 
@@ -45,13 +39,11 @@ public class BuscaLocal {
     private final int[] corredoresRemovidosAuxiliar;
     private final int[] prazoTabuPedido;
     private final double[] historicoLAHC;
+    private final Random random;
 
     private int iteracaoAtual;
+    private int iteracoesSemMelhora;
     private double melhorObjetivoGlobal;
-
-    // -------------------------------------------------------------------------
-    // Construtores
-    // -------------------------------------------------------------------------
 
     /** Cria a busca local com cobertura padrão. */
     public BuscaLocal(Instancia instancia) {
@@ -72,23 +64,18 @@ public class BuscaLocal {
         this.corredoresRemovidosAuxiliar   = new int[instancia.numeroDeCorredores()];
         this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
         this.historicoLAHC   = new double[Parametros.TAMANHO_HISTORICO_LAHC];
+        this.random          = new Random(42);
         Arrays.fill(this.historicoLAHC, Double.NEGATIVE_INFINITY);
         this.melhorObjetivoGlobal = Double.NEGATIVE_INFINITY;
-        this.iteracaoAtual = 0;
+        this.iteracaoAtual        = 0;
+        this.iteracoesSemMelhora  = 0;
     }
-
-    // -------------------------------------------------------------------------
-    // Acessores
-    // -------------------------------------------------------------------------
 
     public Instancia instancia() { return instancia; }
     public CoberturaDeCorredores cobertura() { return cobertura; }
     public int getIteracaoAtual() { return iteracaoAtual; }
     public double getMelhorObjetivoGlobal() { return melhorObjetivoGlobal; }
-
-    // -------------------------------------------------------------------------
-    // API pública de movimentos
-    // -------------------------------------------------------------------------
+    public int getIteracoesSemMelhora() { return iteracoesSemMelhora; }
 
     /** Aplica o movimento previamente avaliado sobre a solução. */
     public boolean aplicarMovimento(Solucao solucao, Movimento movimento) {
@@ -149,10 +136,6 @@ public class BuscaLocal {
         cobertura.removerRedundantes(solucao);
         return true;
     }
-
-    // -------------------------------------------------------------------------
-    // Avaliação incremental
-    // -------------------------------------------------------------------------
 
     /** Avalia (sem alterar a solução) o impacto de adicionar um pedido. */
     public Movimento avaliarAdicionar(Solucao solucao, int pedido) {
@@ -252,6 +235,7 @@ public class BuscaLocal {
     public boolean atualizarMelhorGlobal(double objetivo) {
         if (objetivo > melhorObjetivoGlobal) {
             melhorObjetivoGlobal = objetivo;
+            iteracoesSemMelhora  = 0;
             return true;
         }
         return false;
@@ -261,10 +245,6 @@ public class BuscaLocal {
         Arrays.fill(prazoTabuPedido, 0);
         Arrays.fill(historicoLAHC, 0.0);
     }
-
-    // -------------------------------------------------------------------------
-    // Loop principal: Tabu + LAHC
-    // -------------------------------------------------------------------------
 
     /**
      * Ponto de entrada compatível com o teste JUnit existente.
@@ -292,6 +272,7 @@ public class BuscaLocal {
         // Inicializa histórico LAHC e contadores
         Arrays.fill(this.historicoLAHC, solInicial.objetivo());
         this.iteracaoAtual        = 0;
+        this.iteracoesSemMelhora  = 0;
         this.melhorObjetivoGlobal = solInicial.objetivo();
 
         Solucao corrente     = solInicial;
@@ -336,26 +317,111 @@ public class BuscaLocal {
             // 4. Atualiza histórico LAHC com o estado atual
             historicoLAHC[iteracaoAtual % historicoLAHC.length] = corrente.objetivo();
 
-            // 5. Atualiza melhor global
+            // 5. Atualiza melhor global (e zera contador se houver melhora)
             if (corrente.objetivo() > melhorObjetivoGlobal) {
                 melhorObjetivoGlobal = corrente.objetivo();
                 melhorGlobal         = corrente.copiar();
+                iteracoesSemMelhora  = 0;
+            } else {
+                iteracoesSemMelhora++;
             }
 
-            // 6. Log periódico
+            // 6. Perturbação por estagnação
+            if (iteracoesSemMelhora >= Parametros.ITERACOES_SEM_MELHORA) {
+                perturbar(corrente, melhorGlobal);
+                iteracoesSemMelhora = 0;
+                reiniciarMemoriaDeCurtoPrazo();
+                Arrays.fill(historicoLAHC, corrente.objetivo());
+            }
+
+            // 7. Log periódico
             if (iteracaoAtual % 1000 == 0) {
                 System.out.println("[BuscaLocal] it=" + iteracaoAtual
                         + " obj=" + corrente.objetivo()
-                        + " melhor=" + melhorObjetivoGlobal);
+                        + " melhor=" + melhorObjetivoGlobal
+                        + " semMelhora=" + iteracoesSemMelhora);
             }
             iteracaoAtual++;
         }
         return melhorGlobal;
     }
 
-    // -------------------------------------------------------------------------
-    // Helpers privados
-    // -------------------------------------------------------------------------
+    /**
+     * Perturba a solução corrente para escapar de estagnação.
+     *
+     * <p>Estratégia: reinicia a partir da melhor solução global e aplica uma
+     * perturbação — remove aleatoriamente pedidos selecionados e tenta adicionar
+     * pedidos de fora em ordem aleatória, respeitando LB/UB e cobertura.
+     * Caso a perturbação gere uma solução inviável, restaura o melhor global.
+     *
+     * @param corrente     solução a ser perturbada (modificada in-place)
+     * @param melhorGlobal melhor solução global encontrada até agora (preservada)
+     */
+    public void perturbar(Solucao corrente, Solucao melhorGlobal) {
+        validarSolucao(corrente);
+        validarSolucao(melhorGlobal);
+
+        // Clona estado do melhorGlobal para restaurar em caso de inviabilidade
+        Solucao backup = melhorGlobal.copiar();
+
+        // Repõe a solução corrente com uma cópia independente de melhorGlobal
+        int n = instancia.numeroDePedidos();
+        for (int p = 0; p < n; p++) {
+            boolean emCorrente = corrente.pedidoSelecionado(p);
+            boolean emMelhor   = backup.pedidoSelecionado(p);
+            if (emCorrente && !emMelhor) {
+                corrente.removerPedido(p);
+            } else if (!emCorrente && emMelhor) {
+                corrente.adicionarPedido(p);
+            }
+        }
+        cobertura.completar(corrente);
+        cobertura.removerRedundantes(corrente);
+
+        // Coleta pedidos selecionados e não-selecionados
+        List<Integer> selecionados    = new ArrayList<>();
+        List<Integer> naoSelecionados = new ArrayList<>();
+        for (int p = 0; p < n; p++) {
+            if (corrente.pedidoSelecionado(p)) selecionados.add(p);
+            else                                naoSelecionados.add(p);
+        }
+
+        // Remove pedidos selecionados (respeitando LB)
+        Collections.shuffle(selecionados, random);
+        int qtdRemover = Math.max(1, selecionados.size() / 5);
+        int removidos = 0;
+        for (int p : selecionados) {
+            if (removidos >= qtdRemover) break;
+            if (removerPedido(corrente, p)) {
+                removidos++;
+            }
+        }
+
+        // Tenta adicionar pedidos externos em ordem aleatória
+        Collections.shuffle(naoSelecionados, random);
+        for (int p : naoSelecionados) {
+            adicionarPedido(corrente, p);
+        }
+
+        // Garante cobertura mínima após perturbação
+        cobertura.completar(corrente);
+        cobertura.removerRedundantes(corrente);
+
+        // Se por alguma razão a solução resultante não for viável, restaura o backup viável
+        if (!corrente.viavel()) {
+            for (int p = 0; p < n; p++) {
+                boolean emCorrente = corrente.pedidoSelecionado(p);
+                boolean emBackup   = backup.pedidoSelecionado(p);
+                if (emCorrente && !emBackup) {
+                    corrente.removerPedido(p);
+                } else if (!emCorrente && emBackup) {
+                    corrente.adicionarPedido(p);
+                }
+            }
+            cobertura.completar(corrente);
+            cobertura.removerRedundantes(corrente);
+        }
+    }
 
     private List<Movimento> gerarCandidatos(Solucao solucao) {
         List<Movimento> lista = new ArrayList<>();
