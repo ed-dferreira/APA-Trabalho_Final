@@ -172,7 +172,14 @@ public final class Instancia {
         return ub;
     }
 
-    /** Número de pedidos no backlog. */
+    /**
+     * Retorna um identificador de pedido escolhido aleatoriamente.
+     * @return índice de pedido entre 0 (inclusive) e numeroDePedidos()-1.
+     */
+    public int pedidoAleatorio() {
+        return java.util.concurrent.ThreadLocalRandom.current().nextInt(numeroDePedidos);
+    }
+
     public int numeroDePedidos() {
         return numeroDePedidos;
     }
