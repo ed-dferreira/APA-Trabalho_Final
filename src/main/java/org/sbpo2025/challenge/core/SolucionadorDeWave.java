@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import org.sbpo2025.challenge.core.Instancia;
+import org.sbpo2025.challenge.core.Solucao;
+import org.sbpo2025.challenge.core.BuscaLocal;
 
 /**
  * Fachada do solver: orquestra a construção, a busca local e a conversão da
@@ -134,6 +137,21 @@ public class SolucionadorDeWave {
      *         implementado
      */
     public ChallengeSolution resolver(StopWatch cronometro) {
-        return null;
+        // Criar a instância imutável a partir dos dados de entrada
+        Instancia instancia = Instancia.criar(orders, aisles, nItems, waveSizeLB, waveSizeUB);
+
+        // Solução inicial vazia (pode ser substituída por heurística inicial)
+        Solucao solInicial = new Solucao(instancia);
+
+        // Configurar a busca local (LAHC)
+        BuscaLocal busca = new BuscaLocal(instancia);
+
+        // Número de iterações – pode ser ajustado de acordo com o tempo restante
+        int maxIter = 5000; // valor exemplo; pode ser adaptado dinamicamente
+        Solucao melhor = busca.executarLAHC(solInicial, maxIter);
+
+        // Registrar a melhor solução encontrada e converter para o formato do framework
+        registrarMelhorSolucao(melhor);
+        return paraChallengeSolution(melhor);
     }
 }
