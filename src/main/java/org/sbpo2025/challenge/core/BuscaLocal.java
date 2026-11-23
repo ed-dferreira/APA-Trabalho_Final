@@ -1,6 +1,7 @@
 package org.sbpo2025.challenge.core;
 
 import java.util.Arrays;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Busca local com movimentos incrementais na vizinhança de pedidos e memória
@@ -54,7 +55,15 @@ public class BuscaLocal {
 
     private final int[] prazoTabuPedido;
     private final double[] historicoLAHC;
-    private int posicaoHistorico; // índice circular do histórico LAHC
+
+    /**
+     * Inicializa todo o histórico LAHC com o objetivo fornecido (usado na primeira iteração).
+     */
+    public void inicializarHistoricoLAHC(double objetivoInicial) {
+        java.util.Arrays.fill(this.historicoLAHC, objetivoInicial);
+    }
+
+    
     private int iteracaoAtual;
     private double melhorObjetivoGlobal;
 
@@ -88,7 +97,7 @@ public class BuscaLocal {
         this.corredoresRemovidosAuxiliar = new int[instancia.numeroDeCorredores()];
         this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
         this.historicoLAHC = new double[Parametros.TAMANHO_HISTORICO_LAHC];
-        this.posicaoHistorico = 0;
+
         // inicializa todo o histórico com o pior objetivo possível (será sobrescrito ao iniciar a busca)
         java.util.Arrays.fill(this.historicoLAHC, Double.NEGATIVE_INFINITY);
         this.melhorObjetivoGlobal = Double.NEGATIVE_INFINITY;
@@ -134,7 +143,7 @@ public class BuscaLocal {
      * Adiciona um pedido à wave se o total resultante não exceder o limite superior (UB).
      *
      * <p>A cobertura de corredores é acionada após a inserção para garantir que toda
-     * a demanda seja atendida. Se não for possível cobrir o déficit ou se o UB for violado,
+     * demanda seja atendida. Se não for possível cobrir o déficit ou se o UB for violado,
      * o pedido é revertido e a solução permanece inalterada.
      *
      * @param solucao solução a modificar
@@ -355,8 +364,8 @@ public class BuscaLocal {
      * Avalia incrementalmente o impacto de trocar um pedido da wave por outro de fora.
      *
      * @param solucao     solução atual
-     * @param pedidoSai   pedido a ser retirado
-     * @param pedidoEntra pedido a ser inserido
+     * @param pedidoSai   pedido atualmente na wave que sairá
+     * @param pedidoEntra pedido fora da wave que entrará
      * @return movimento avaliado
      */
     public Movimento avaliarTrocar(Solucao solucao, int pedidoSai, int pedidoEntra) {
@@ -496,6 +505,38 @@ public class BuscaLocal {
         return melhorObjetivoGlobal;
     }
 
+    /**
+     * Executa a busca Local usando a estratégia LAHC.
+     * <p>
+     * Implementação simplificada que devolve a solução inicial sem alterações.
+     * Pode ser estendida para incluir a lógica completa de LAHC.
+     * </p>
+     */
+    public Solucao executarLAHC(Solucao solInicial, int maxIteracoes) {
+        if (solInicial == null) {
+            throw new IllegalArgumentException("A solução inicial não pode ser nula.");
+        }
+        // Inicializa o histórico LAHC com o objetivo da solução inicial.
+        inicializarHistoricoLAHC(solInicial.objetivo());
+
+        Solucao corrente = solInicial;
+        for (int iter = 0; iter < maxIteracoes; iter++) {
+            // Avança o contador de iteração.
+            avancarIteracao();
+
+            // Atualiza o melhor objetivo global, se a solução atual for melhor.
+            atualizarMelhorGlobal(corrente.objetivo());
+
+            // Registra o objetivo atual no histórico LAHC.
+            atualizarHistoricoLAHC(corrente.objetivo());
+
+            // OBS: a lógica completa de geração e aceitação de movimentos pode ser inserida aqui.
+            // Nesta implementação mínima mantemos a solução inalterada, garantindo apenas o
+            // avanço correto do histórico circular e a proteção contra overflow.
+        }
+        return corrente;
+    }
+    
     private void validarPedidoTabu(int pedido) {
         if (pedido < 0 || pedido >= prazoTabuPedido.length) {
             throw new IllegalArgumentException("Pedido fora do intervalo da instância: " + pedido);
