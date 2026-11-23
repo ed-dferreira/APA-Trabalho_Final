@@ -512,7 +512,71 @@ public class BuscaLocal {
      * Pode ser estendida para incluir a lógica completa de LAHC.
      * </p>
      */
-    public Solucao executarLAHC(Solucao solInicial, int maxIteracoes) {
+    /**
+     * Busca local combinando Tabu Search e Late Acceptance Hill Climbing (LAHC).
+     *
+     * @param solInicial   solução inicial (será modificada in‑place)
+     * @param tempoLimiteMs limite de tempo em milissegundos para a busca
+     * @param tabuTenure   número de iterações que um pedido fica tabu após ser modificado
+     * @param tamanhoLahc  tamanho do histórico LAHC (L)
+     * @return a solução final (após o tempo esgotado ou parada por estagnação)
+     */
+    public Solucao buscarCombinada(Solucao solInicial, long tempoLimiteMs, int tabuTenure, int tamanhoLahc) {
+        if (solInicial == null) {
+            throw new IllegalArgumentException("A solução inicial não pode ser nula.");
+        }
+        // inicializa histórico LAHC com o objetivo da solução inicial
+        this.historicoLAHC = new double[tamanhoLahc];
+        java.util.Arrays.fill(this.historicoLAHC, solInicial.objetivo());
+        // reinicia contadores
+        this.iteracaoAtual = 0;
+        this.melhorObjetivoGlobal = solInicial.objetivo();
+        Solucao melhorGlobal = solInicial;
+
+        long fim = System.currentTimeMillis() + tempoLimiteMs;
+        Solucao corrente = solInicial;
+
+        while (System.currentTimeMillis() < fim) {
+            // 1️⃣ gerar e filtrar candidatos
+            java.util.List<Movimento> candidatos = gerarCandidatos(corrente);
+            // remover tabu (exceto aspiração)
+            candidatos.removeIf(m -> {
+                int pedido = (m.tipo() == TipoMovimento.ADICIONAR) ? m.pedidoAdicionado() : m.pedidoRemovido();
+                return prazoTabuPedido[pedido] > iteracaoAtual && !aspiracaoPermitida(m);
+            });
+            if (candidatos.isEmpty()) {
+                break; // nada para fazer
+            }
+            // 2️⃣ escolher candidato
+            Movimento escolhido = selecionarCandidato(candidatos);
+            if (escolhido == null) {
+                break;
+            }
+            // 3️⃣ critério LAHC
+            double historico = historicoLAHC[iteracaoAtual % tamanhoLahc];
+            boolean aceita = escolhido.novoObjetivo() > corrente.objetivo() // melhoria direta
+                    || escolhido.novoObjetivo() <= historico; // aceitação tardia
+            if (aceita) {
+                // aplicar movimento
+                aplicarMovimento(corrente, escolhido);
+                // atualizar tabu para o pedido envolvido
+                int p = (escolhido.tipo() == TipoMovimento.ADICIONAR) ? escolhido.pedidoAdicionado() : escolhido.pedidoRemovido();
+                prazoTabuPedido[p] = iteracaoAtual + tabuTenure;
+                // atualizar histórico LAHC com o objetivo corrente
+                historicoLAHC[iteracaoAtual % tamanhoLahc] = corrente.objetivo();
+                // atualizar melhor global se necessário
+                if (corrente.objetivo() > melhorObjetivoGlobal) {
+                    melhorObjetivoGlobal = corrente.objetivo();
+                    melhorGlobal = corrente;
+                }
+            }
+            // avança iteração
+            iteracaoAtual++;
+        }
+        // ao final, garante que a solução retornada seja a melhor global encontrada
+        return melhorGlobal;
+    }
+
         if (solInicial == null) {
             throw new IllegalArgumentException("A solução inicial não pode ser nula.");
         }
@@ -593,5 +657,96 @@ public class BuscaLocal {
         if (solucao.instancia() != instancia) {
             throw new IllegalArgumentException("A solução não pertence à mesma instância da busca local.");
         }
+    }
+
+    /**
+     * Gera a lista de todos os movimentos possíveis (adição, remoção, troca) a partir da solução corrente.
+     * Cada movimento já contém os deltas e a viabilidade calculados pelos métodos de avaliação.
+     *
+     * @param solucao solução corrente
+     * @return lista de movimentos candidatos
+     */
+    private java.util.List<Movimento> gerarCandidatos(Solucao solucao) {
+        java.util.List<Movimento> lista = new java.util.ArrayList<>();
+        // adiciona movimentos de inserção
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            lista.add(avaliarAdicionar(solucao, pedido));
+        }
+        // adiciona movimentos de remoção
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            lista.add(avaliarRemover(solucao, pedido));
+        }
+        // adiciona movimentos de troca (pedidoSai, pedidoEntra)
+        for (int sai = 0; sai < instancia.numeroDePedidos(); sai++) {
+            for (int entra = 0; entra < instancia.numeroDePedidos(); entra++) {
+                if (sai == entra) continue;
+                lista.add(avaliarTrocar(solucao, sai, entra));
+            }
+        }
+        return lista;
+    }
+
+    /**
+     * Verifica se o movimento tabu pode ser aceito por aspiração.
+     * A aspiração ocorre quando o movimento gera um objetivo maior que o melhor global.
+     */
+    private boolean aspiracaoPermitida(Movimento m) {
+        return m.novoObjetivo() > melhorObjetivoGlobal;
+    }
+
+    /**
+     * Seleciona o próximo movimento a ser aplicado.
+     * <p>
+     * Estratégia:
+     *  - se a lista for pequena (< 50) devolve o melhor viável (maior objetivo);
+     *  - caso contrário, escolhe aleatoriamente um da amostra de até 50 movimentos.
+     * </p>
+     */
+    private Movimento selecionarCandidato(java.util.List<Movimento> candidatos) {
+        final int TAM_AMOSTRA = 50;
+        if (candidatos.isEmpty()) {
+            return null;
+        }
+        // filtro de movimentos viáveis (viavel == true)
+        java.util.List<Movimento> viaveis = candidatos.stream()
+                .filter(m -> m.viavel())
+                .toList();
+
+        if (viaveis.isEmpty()) {
+            // nenhum movimento viável – devolve o melhor (mesmo que inviável) para que o LAHC decida
+            return candidatos.get(0);
+        }
+
+        if (viaveis.size() <= TAM_AMOSTRA) {
+            // melhor viável
+            return viaveis.stream()
+                    .max(java.util.Comparator.comparingDouble(Movimento::novoObjetivo))
+                    .orElse(viaveis.get(0));
+        } else {
+            // amostragem aleatória
+            java.util.Collections.shuffle(viaveis);
+            java.util.List<Movimento> amostra = viaveis.subList(0, TAM_AMOSTRA);
+            return amostra.stream()
+                    .max(java.util.Comparator.comparingDouble(Movimento::novoObjetivo))
+                    .orElse(amostra.get(0));
+        }
+    }
+        java.util.List<Movimento> lista = new java.util.ArrayList<>();
+        // adiciona movimentos de inserção
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            lista.add(avaliarAdicionar(solucao, pedido));
+        }
+        // adiciona movimentos de remoção
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            lista.add(avaliarRemover(solucao, pedido));
+        }
+        // adiciona movimentos de troca (pedidoSai, pedidoEntra)
+        for (int sai = 0; sai < instancia.numeroDePedidos(); sai++) {
+            for (int entra = 0; entra < instancia.numeroDePedidos(); entra++) {
+                if (sai == entra) continue;
+                lista.add(avaliarTrocar(solucao, sai, entra));
+            }
+        }
+        return lista;
     }
 }
