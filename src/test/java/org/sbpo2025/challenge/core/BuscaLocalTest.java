@@ -81,4 +81,59 @@ class BuscaLocalTest {
                 solPuraInterna.objetivo() + ")"
         );
     }
+
+    @Test
+    void perturbacaoMantemSolucaoViavelEPreservaMelhorGlobal() {
+        Instancia instancia = criaInstanciaPequena();
+        BuscaLocal busca = new BuscaLocal(instancia);
+
+        // Cria uma solução viável inicial
+        Solucao sol = new Solucao(instancia);
+        sol.adicionarPedido(0);
+        sol.adicionarPedido(1);
+        busca.cobertura().completar(sol);
+        busca.cobertura().removerRedundantes(sol);
+
+        assertTrue(sol.viavel(), "A solução base deve ser viável.");
+
+        Solucao melhorGlobal = sol.copiar();
+        double objetivoAntes = melhorGlobal.objetivo();
+
+        // Aplica perturbação
+        Solucao perturbada = sol.copiar();
+        busca.perturbar(perturbada, melhorGlobal);
+
+        // Critério 1: Perturbação mantém a solução viável
+        assertTrue(perturbada.viavel(), "A solução perturbada deve ser viável.");
+
+        // Critério 2: Melhor global é preservado durante a perturbação
+        assertEquals(objetivoAntes, melhorGlobal.objetivo(), 1e-9, "O objetivo do melhor global deve ser preservado.");
+        assertEquals(sol.totalUnidades(), melhorGlobal.totalUnidades(), "As unidades do melhor global devem ser preservadas.");
+        for (int p = 0; p < instancia.numeroDePedidos(); p++) {
+            assertEquals(sol.pedidoSelecionado(p), melhorGlobal.pedidoSelecionado(p), "Os pedidos do melhor global devem ser preservados.");
+        }
+    }
+
+    @Test
+    void contadorReiniciaAposMelhoria() {
+        Instancia instancia = criaInstanciaPequena();
+        BuscaLocal busca = new BuscaLocal(instancia);
+
+        assertEquals(0, busca.getIteracoesSemMelhora());
+
+        // Atualização que não melhora não deve zerar (caso tivéssemos incrementado)
+        busca.atualizarMelhorGlobal(10.0);
+        assertEquals(0, busca.getIteracoesSemMelhora());
+        assertEquals(10.0, busca.getMelhorObjetivoGlobal());
+
+        // Nova melhoria zera o contador
+        boolean melhorou = busca.atualizarMelhorGlobal(15.0);
+        assertTrue(melhorou);
+        assertEquals(0, busca.getIteracoesSemMelhora());
+        assertEquals(15.0, busca.getMelhorObjetivoGlobal());
+
+        // Tentativa com valor menor não atualiza
+        boolean naoMelhorou = busca.atualizarMelhorGlobal(12.0);
+        assertFalse(naoMelhorou);
+    }
 }
