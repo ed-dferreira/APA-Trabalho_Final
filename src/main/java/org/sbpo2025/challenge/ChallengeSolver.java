@@ -27,9 +27,24 @@ public class ChallengeSolver {
     }
 
     public ChallengeSolution solve(StopWatch stopWatch) {
-        // Implement your solution here
-        return null;
+        // Simple greedy solution: select all orders and all aisles if feasible.
+        java.util.Set<Integer> selectedOrders = new java.util.HashSet<>();
+        for (int i = 0; i < orders.size(); i++) {
+            selectedOrders.add(i);
+        }
+        java.util.Set<Integer> selectedAisles = new java.util.HashSet<>();
+        for (int i = 0; i < aisles.size(); i++) {
+            selectedAisles.add(i);
+        }
+        ChallengeSolution candidate = new ChallengeSolution(selectedOrders, selectedAisles);
+        if (isSolutionFeasible(candidate)) {
+            return candidate;
+        }
+        // If not feasible, return an empty solution.
+        return new ChallengeSolution(java.util.Collections.emptySet(), java.util.Collections.emptySet());
     }
+        
+
 
     /*
      * Get the remaining time in seconds
