@@ -1,10 +1,14 @@
 package org.sbpo2025.challenge.core;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.time.StopWatch;
 import org.sbpo2025.challenge.ChallengeSolution;
@@ -111,12 +115,17 @@ public class SolucionadorDeWave {
     }
 
     /**
-     * Registra uma cópia da melhor solução para conversão posterior.
+     * Registra uma cópia da melhor solução para conversão posterior de forma thread-safe.
      *
      * @param solucao melhor solução encontrada, ou {@code null} para limpar
      */
-    void registrarMelhorSolucao(Solucao solucao) {
-        this.melhorSolucao = solucao == null ? null : solucao.copiar();
+    synchronized void registrarMelhorSolucao(Solucao solucao) {
+        if (solucao == null || !solucao.viavel()) {
+            return;
+        }
+        if (this.melhorSolucao == null || solucao.objetivo() > this.melhorSolucao.objetivo()) {
+            this.melhorSolucao = solucao.copiar();
+        }
     }
 
     /**
@@ -124,7 +133,7 @@ public class SolucionadorDeWave {
      *
      * @return cópia da melhor solução, ou {@code null} se nenhuma foi registrada
      */
-    public Solucao melhorSolucao() {
+    public synchronized Solucao melhorSolucao() {
         return melhorSolucao == null ? null : melhorSolucao.copiar();
     }
 
@@ -196,9 +205,7 @@ public class SolucionadorDeWave {
             relogio = StopWatch.createStarted();
         } else {
             relogio = cronometro;
-            if (!relogio.isStarted()) {
-                relogio.start();
-            } else if (relogio.isSuspended()) {
+            if (relogio.isSuspended()) {
                 relogio.resume();
             }
         }
@@ -206,48 +213,36 @@ public class SolucionadorDeWave {
         long inicioMs = relogio.getTime(TimeUnit.MILLISECONDS);
         long deadlineMs = inicioMs + Math.max(0L, tempoLimiteMs);
 
-        SplittableRandom aleatorio = new SplittableRandom();
-        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
-        ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
-        BuscaLocal busca = new BuscaLocal(instancia);
+        int numThreads = Parametros.QUANTIDADE_THREADS;
+        SplittableRandom aleatorioBase = new SplittableRandom();
 
-        // 3. Repetir: construir, buscar, atualizar melhor global e pesos reativos.
-        // O do-while garante pelo menos uma construção mesmo com pouco tempo.
-        do {
-            // Construção Aisle-Centric com R-GRASP
-            ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
-            Solucao solucaoConstruida = construtor.construir(aleatorio, estrategia);
-
-            if (solucaoConstruida != null && solucaoConstruida.viavel()) {
-                if (melhorSolucao == null || solucaoConstruida.objetivo() > melhorSolucao.objetivo()) {
-                    registrarMelhorSolucao(solucaoConstruida);
-                }
-
-                // Refinamento com busca local enquanto houver tempo restante
-                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
-                long tempoRestante = deadlineMs - agora;
-
-                if (tempoRestante > 10L) {
-                    busca.reiniciarMemoriaDeCurtoPrazo();
-                    long tempoBusca = Math.min(tempoRestante, Parametros.TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS);
-                    Solucao solucaoMelhorada = busca.executarLAHC(solucaoConstruida, tempoBusca);
-
-                    if (solucaoMelhorada != null && solucaoMelhorada.viavel()) {
-                        if (melhorSolucao == null || solucaoMelhorada.objetivo() > melhorSolucao.objetivo()) {
-                            registrarMelhorSolucao(solucaoMelhorada);
-                        }
-                        construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
-                    }
-                }
+        // 3. Execução das iterações R-GRASP + Busca Local (sequencial ou paralela)
+        if (numThreads <= 1) {
+            executarWorker(instancia, aleatorioBase, relogio, deadlineMs);
+        } else {
+            ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+            List<Future<?>> tarefas = new ArrayList<>(numThreads);
+            for (int t = 0; t < numThreads; t++) {
+                SplittableRandom workerRandom = aleatorioBase.split();
+                tarefas.add(executor.submit(() -> {
+                    executarWorker(instancia, workerRandom, relogio, deadlineMs);
+                }));
             }
-
-            // Atualização dos pesos reativos do R-GRASP
-            construtor.atualizarPesos();
-
-        } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
+            executor.shutdown();
+            try {
+                long tempoRestante = Math.max(100L, deadlineMs - relogio.getTime(TimeUnit.MILLISECONDS));
+                if (!executor.awaitTermination(tempoRestante + 500L, TimeUnit.MILLISECONDS)) {
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
 
         // 4. Fallback 1: guloso determinístico se o R-GRASP não achou nada viável
         if (melhorSolucao == null && tempoGlobalDisponivel(relogio)) {
+            CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
             Solucao fallback = construirFallbackGuloso(instancia, cobertura, pedidosImpossiveis, relogio);
             if (fallback != null) {
                 registrarMelhorSolucao(fallback);
@@ -265,6 +260,48 @@ public class SolucionadorDeWave {
         }
 
         return null;
+    }
+
+    /**
+     * Executa o ciclo contínuo de construção R-GRASP e busca local para uma thread de trabalho.
+     */
+    private void executarWorker(
+            Instancia instancia,
+            SplittableRandom aleatorio,
+            StopWatch relogio,
+            long deadlineMs) {
+        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
+        ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
+        BuscaLocal busca = new BuscaLocal(instancia);
+
+        do {
+            // Construção Aisle-Centric com R-GRASP
+            ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
+            Solucao solucaoConstruida = construtor.construir(aleatorio, estrategia);
+
+            if (solucaoConstruida != null && solucaoConstruida.viavel()) {
+                registrarMelhorSolucao(solucaoConstruida);
+
+                // Refinamento com busca local enquanto houver tempo restante
+                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
+                long tempoRestante = deadlineMs - agora;
+
+                if (tempoRestante > 10L) {
+                    busca.reiniciarMemoriaDeCurtoPrazo();
+                    long tempoBusca = Math.min(tempoRestante, Parametros.TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS);
+                    Solucao solucaoMelhorada = busca.executarLAHC(solucaoConstruida, tempoBusca);
+
+                    if (solucaoMelhorada != null && solucaoMelhorada.viavel()) {
+                        registrarMelhorSolucao(solucaoMelhorada);
+                        construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
+                    }
+                }
+            }
+
+            // Atualização dos pesos reativos do R-GRASP
+            construtor.atualizarPesos();
+
+        } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
     }
 
     // ── Pré-processamento de pedidos impossíveis ────────────────────────
