@@ -149,17 +149,20 @@ public class SolucionadorDeWave {
     /**
      * Resolve a instância com um orçamento de tempo explícito em milissegundos.
      *
-     * <p>Orquestra o loop principal do solucionador:
-     * <ol>
-     *   <li>Cria a {@link Instancia} uma única vez;</li>
-     *   <li>Repete: construir via R-GRASP, refinar via busca local, atualizar
-     *       a melhor solução global e os pesos reativos;</li>
-     *   <li>Garante pelo menos uma construção mesmo quando o orçamento de
-     *       tempo for nulo ou reduzido;</li>
-     *   <li>Converte a melhor solução viável encontrada com
-     *       {@link #paraChallengeSolution()};</li>
-     *   <li>Garante término sem laço infinito e nunca retorna solução inviável.</li>
-     * </ol>
+     * <p>Orquestra pré-processamento, construção R-GRASP, busca local (LAHC)
+     * e fallback determinístico. Casos extremos tratados:
+     * <ul>
+     *   <li>Pedidos impossíveis (vazios, acima de UB, item sem oferta
+     *       suficiente) são identificados no pré-processamento;</li>
+     *   <li>Se LB for inalcançável com os pedidos viáveis, retorna
+     *       {@code null} (ou wave vazia com um corredor quando LB = 0);</li>
+     *   <li>Se LB = 0 e nenhuma construção produzir resultado, devolve uma
+     *       wave vazia com um corredor (solução trivial viável);</li>
+     *   <li>Se o R-GRASP não produzir solução viável, um fallback guloso
+     *       determinístico é tentado;</li>
+     *   <li>Garante pelo menos uma construção mesmo com orçamento nulo;</li>
+     *   <li>Nunca retorna solução inviável.</li>
+     * </ul>
      *
      * @param cronometro    cronômetro para controle de tempo (pode ser {@code null})
      * @param tempoLimiteMs tempo máximo disponível para esta execução, em ms
@@ -170,6 +173,22 @@ public class SolucionadorDeWave {
 
         // 1. Criar a Instancia uma única vez
         Instancia instancia = Instancia.criar(orders, aisles, nItems, waveSizeLB, waveSizeUB);
+
+        // 2. Pré-processamento: pedidos individualmente impossíveis
+        boolean[] pedidosImpossiveis = identificarPedidosImpossiveis(instancia);
+
+        if (!lbAlcancavel(instancia, pedidosImpossiveis)) {
+            // LB = 0 permite wave vazia; caso contrário não existe solução viável
+            if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
+                return construirSolucaoVaziaComCorredor();
+            }
+            return null;
+        }
+
+        if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0
+                && !existePedidoPossivel(pedidosImpossiveis)) {
+            return construirSolucaoVaziaComCorredor();
+        }
 
         // Prepara o cronômetro para contagem de tempo
         StopWatch relogio;
@@ -188,11 +207,12 @@ public class SolucionadorDeWave {
         long deadlineMs = inicioMs + Math.max(0L, tempoLimiteMs);
 
         SplittableRandom aleatorio = new SplittableRandom();
-        ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, new CoberturaDeCorredores(), aleatorio);
+        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
+        ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
         BuscaLocal busca = new BuscaLocal(instancia);
 
-        // 2. Repetir: construir, buscar, atualizar melhor global e pesos reativos
-        // O loop do-while garante pelo menos uma construção mesmo com pouco tempo disponível
+        // 3. Repetir: construir, buscar, atualizar melhor global e pesos reativos.
+        // O do-while garante pelo menos uma construção mesmo com pouco tempo.
         do {
             // Construção Aisle-Centric com R-GRASP
             ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
@@ -226,11 +246,206 @@ public class SolucionadorDeWave {
 
         } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
 
-        // 3. Converter com paraChallengeSolution() e retornar a melhor viável
+        // 4. Fallback 1: guloso determinístico se o R-GRASP não achou nada viável
+        if (melhorSolucao == null && tempoGlobalDisponivel(relogio)) {
+            Solucao fallback = construirFallbackGuloso(instancia, cobertura, pedidosImpossiveis, relogio);
+            if (fallback != null) {
+                registrarMelhorSolucao(fallback);
+            }
+        }
+
+        // 5. Converter e retornar a melhor viável
         if (melhorSolucao != null && melhorSolucao.viavel()) {
             return paraChallengeSolution();
         }
 
+        // Fallback 2: wave vazia quando LB = 0
+        if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
+            return construirSolucaoVaziaComCorredor();
+        }
+
         return null;
+    }
+
+    // ── Pré-processamento de pedidos impossíveis ────────────────────────
+
+    /**
+     * Identifica pedidos que são individualmente impossíveis e devem ser
+     * excluídos da busca.
+     *
+     * <p>Um pedido é impossível se seu total é zero, se excede UB, ou se exige
+     * um item cuja oferta total (soma de todos os corredores) é insuficiente
+     * ou inexistente.
+     *
+     * @param instancia dados da instância
+     * @return vetor booleano onde {@code true} indica pedido impossível
+     */
+    private boolean[] identificarPedidosImpossiveis(Instancia instancia) {
+        int numeroDePedidos = instancia.numeroDePedidos();
+        boolean[] impossiveis = new boolean[numeroDePedidos];
+
+        long[] ofertaTotalPorItem = calcularOfertaTotalPorItem(instancia);
+
+        for (int pedido = 0; pedido < numeroDePedidos; pedido++) {
+            int totalDoPedido = instancia.totalPorPedido(pedido);
+
+            if (totalDoPedido <= 0 || totalDoPedido > instancia.ub()) {
+                impossiveis[pedido] = true;
+                continue;
+            }
+
+            int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
+            for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+                int item = instancia.itemDoPedido(pedido, posicao);
+                int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
+
+                if (ofertaTotalPorItem[item] < quantidade) {
+                    impossiveis[pedido] = true;
+                    break;
+                }
+            }
+        }
+
+        return impossiveis;
+    }
+
+    /**
+     * Calcula a oferta total de cada item somando as quantidades de todos
+     * os corredores.
+     */
+    private long[] calcularOfertaTotalPorItem(Instancia instancia) {
+        long[] ofertaTotal = new long[instancia.nItens()];
+        for (int corredor = 0; corredor < instancia.numeroDeCorredores(); corredor++) {
+            int quantidadeDeItens = instancia.quantidadeDeItensDoCorredor(corredor);
+            for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+                int item = instancia.itemDoCorredor(corredor, posicao);
+                int quantidade = instancia.quantidadeDoItemDoCorredor(corredor, posicao);
+                ofertaTotal[item] += quantidade;
+            }
+        }
+        return ofertaTotal;
+    }
+
+    /**
+     * Verifica se o LB é alcançável somando os totais dos pedidos viáveis.
+     *
+     * @param instancia          dados da instância
+     * @param pedidosImpossiveis vetor de pedidos impossíveis
+     * @return {@code true} se a soma dos pedidos viáveis atinge LB
+     */
+    private boolean lbAlcancavel(Instancia instancia, boolean[] pedidosImpossiveis) {
+        long somaViavel = 0;
+        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+            if (!pedidosImpossiveis[pedido]) {
+                somaViavel += instancia.totalPorPedido(pedido);
+                if (somaViavel >= instancia.lb()) {
+                    return true;
+                }
+            }
+        }
+        return somaViavel >= instancia.lb();
+    }
+
+    /**
+     * Indica se existe ao menos um pedido não marcado como impossível.
+     */
+    private boolean existePedidoPossivel(boolean[] pedidosImpossiveis) {
+        for (boolean impossivel : pedidosImpossiveis) {
+            if (!impossivel) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ── Controle de tempo ───────────────────────────────────────────────
+
+    /**
+     * Verifica se ainda há tempo global disponível, considerando a margem de
+     * segurança para escrita da saída.
+     *
+     * @param cronometro cronômetro em uso
+     * @return {@code true} se o tempo decorrido está abaixo do limite global
+     */
+    private boolean tempoGlobalDisponivel(StopWatch cronometro) {
+        long decorrido = cronometro.getTime(TimeUnit.MILLISECONDS);
+        return decorrido < (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS);
+    }
+
+    // ── Fallback guloso determinístico ──────────────────────────────────
+
+    /**
+     * Constrói uma solução viável de forma gulosa e determinística, como
+     * último recurso quando o R-GRASP não produziu solução.
+     *
+     * <p>Adiciona pedidos em ordem crescente de índice, cada um seguido de
+     * cobertura de corredores. Para ao atingir LB ou ao esgotar o tempo.
+     * Retorna {@code null} se o resultado não for viável.
+     *
+     * @param instancia          dados da instância
+     * @param cobertura          estratégia de cobertura de corredores
+     * @param pedidosImpossiveis pedidos a ignorar
+     * @param cronometro         cronômetro em uso
+     * @return solução viável, ou {@code null} se não for possível
+     */
+    private Solucao construirFallbackGuloso(
+            Instancia instancia,
+            CoberturaDeCorredores cobertura,
+            boolean[] pedidosImpossiveis,
+            StopWatch cronometro) {
+
+        Solucao solucao = new Solucao(instancia);
+
+        for (int pedido = 0;
+                pedido < instancia.numeroDePedidos() && tempoGlobalDisponivel(cronometro);
+                pedido++) {
+            if (pedidosImpossiveis[pedido]) {
+                continue;
+            }
+
+            int totalDoPedido = instancia.totalPorPedido(pedido);
+            if (solucao.totalUnidades() + totalDoPedido > instancia.ub()) {
+                continue;
+            }
+
+            Solucao tentativa = solucao.copiar();
+            tentativa.adicionarPedido(pedido);
+
+            if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
+                solucao = tentativa;
+
+                if (solucao.totalUnidades() >= instancia.lb()) {
+                    break;
+                }
+            }
+        }
+
+        // Remove corredores redundantes e verifica viabilidade
+        cobertura.removerRedundantes(solucao);
+
+        if (solucao.viavel() && !solucao.vazia()) {
+            return solucao;
+        }
+
+        return null;
+    }
+
+    // ── Solução vazia para LB = 0 ──────────────────────────────────────
+
+    /**
+     * Constrói uma solução trivial com zero pedidos e um corredor, válida
+     * apenas quando LB = 0.
+     *
+     * <p>O contrato do checker exige pelo menos um corredor para evitar
+     * divisão por zero. Com LB = 0, a solução é viável com objetivo 0.0.
+     * Usa o corredor de menor índice para determinismo.
+     *
+     * @return solução com 0 pedidos e 1 corredor
+     */
+    private ChallengeSolution construirSolucaoVaziaComCorredor() {
+        Set<Integer> pedidosVazios = new TreeSet<>();
+        Set<Integer> umCorredor = new TreeSet<>();
+        umCorredor.add(0);
+        return new ChallengeSolution(pedidosVazios, umCorredor);
     }
 }

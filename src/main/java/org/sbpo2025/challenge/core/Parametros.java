@@ -14,6 +14,12 @@ public final class Parametros {
     /** Margem reservada para encerrar e escrever a saída, em milissegundos. */
     public static final long MARGEM_SEGURANCA_MS = 10_000L;
 
+    /** Liga ou desliga os logs opcionais de métricas enviados para stderr. */
+    public static final boolean LOG_METRICAS = true;
+
+    /** Intervalo de iterações do laço principal entre registros de métricas. */
+    public static final int INTERVALO_LOG_METRICAS = 10_000;
+
     /** Fração dos candidatos incluída na RCL (25% dos candidatos viáveis). */
     public static final double TAMANHO_RCL = 0.25;
 

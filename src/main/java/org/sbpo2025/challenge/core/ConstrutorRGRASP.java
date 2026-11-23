@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.SplittableRandom;
+import java.util.function.BooleanSupplier;
 
 /**
  * Construção Aisle-Centric com GRASP reativo (R-GRASP): avalia pedidos candidatos,
@@ -224,11 +225,26 @@ public class ConstrutorRGRASP {
      * @return solução viável
      */
     public Solucao construir(SplittableRandom aleatorio) {
+        return construir(aleatorio, () -> true);
+    }
+
+    /**
+     * Constrói uma solução respeitando a disponibilidade de tempo indicada.
+     * Se o prazo vencer, devolve a melhor solução viável concluída até então.
+     *
+     * @param aleatorio gerador determinístico de números aleatórios
+     * @param tempoDisponivel indica se a construção ainda pode continuar
+     * @return melhor solução viável concluída, ou {@code null} se nenhuma foi encontrada
+     */
+    public Solucao construir(SplittableRandom aleatorio, BooleanSupplier tempoDisponivel) {
         if (aleatorio == null) {
             throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
         }
+        if (tempoDisponivel == null) {
+            throw new IllegalArgumentException("O verificador de tempo não pode ser nulo.");
+        }
         Estrategia estrategia = selecionarEstrategia(aleatorio);
-        return construir(aleatorio, estrategia);
+        return construir(aleatorio, estrategia, tempoDisponivel);
     }
 
     /**
@@ -239,19 +255,32 @@ public class ConstrutorRGRASP {
      * @return solução viável respeitando LB e UB
      */
     public Solucao construir(SplittableRandom aleatorio, Estrategia estrategia) {
+        return construir(aleatorio, estrategia, () -> true);
+    }
+
+    /** Constrói uma solução com uma estratégia e um limite de tempo. */
+    public Solucao construir(
+            SplittableRandom aleatorio,
+            Estrategia estrategia,
+            BooleanSupplier tempoDisponivel) {
         if (aleatorio == null) {
             throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
+        }
+        if (tempoDisponivel == null) {
+            throw new IllegalArgumentException("O verificador de tempo não pode ser nulo.");
         }
         if (estrategia == null) {
             estrategia = Estrategia.GANHO_DE_UNIDADES;
         }
 
         Solucao solucao = new Solucao(instancia);
+        Solucao melhorViavel = null;
         boolean[] pedidosComFalha = new boolean[instancia.numeroDePedidos()];
 
         // Fase 1: garantir o fechamento de LB (e evitar solução vazia se LB == 0)
-        while (solucao.totalUnidades() < instancia.lb() || solucao.vazia()) {
-            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia);
+        while (tempoDisponivel.getAsBoolean()
+                && (solucao.totalUnidades() < instancia.lb() || solucao.vazia())) {
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia, tempoDisponivel);
             if (rcl.isEmpty()) {
                 break;
             }
@@ -264,14 +293,15 @@ public class ConstrutorRGRASP {
 
             if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
                 solucao = tentativa;
+                melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
             } else {
                 pedidosComFalha[pedido] = true;
             }
         }
 
         // Fase 2: continuar agregando pedidos enquanto melhorar o objetivo sem estourar UB
-        while (solucao.totalUnidades() < instancia.ub()) {
-            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia);
+        while (tempoDisponivel.getAsBoolean() && solucao.viavel() && solucao.totalUnidades() < instancia.ub()) {
+            List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia, tempoDisponivel);
             if (rcl.isEmpty()) {
                 break;
             }
@@ -286,6 +316,7 @@ public class ConstrutorRGRASP {
                 cobertura.removerRedundantes(tentativa);
                 if (tentativa.objetivo() >= solucao.objetivo()) {
                     solucao = tentativa;
+                    melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
                 } else {
                     pedidosComFalha[pedido] = true;
                 }
@@ -294,9 +325,20 @@ public class ConstrutorRGRASP {
             }
         }
 
+        if (!tempoDisponivel.getAsBoolean()) {
+            registrarResultado(estrategia, melhorViavel == null ? 0.0 : melhorViavel.objetivo());
+            return melhorViavel;
+        }
+
         // Se total ainda for menor que LB, aciona tentativa de reparo para fechar LB
         if (solucao.totalUnidades() < instancia.lb()) {
-            solucao = repararParaAtingirLB(solucao, pedidosComFalha);
+            solucao = repararParaAtingirLB(solucao, pedidosComFalha, tempoDisponivel);
+            melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
+        }
+
+        if (!tempoDisponivel.getAsBoolean()) {
+            registrarResultado(estrategia, melhorViavel == null ? 0.0 : melhorViavel.objetivo());
+            return melhorViavel;
         }
 
         // Se por qualquer eventualidade total > UB, remove pedidos excedentes
@@ -313,9 +355,10 @@ public class ConstrutorRGRASP {
         return solucao;
     }
 
-    private Solucao repararParaAtingirLB(Solucao solucao, boolean[] pedidosComFalha) {
+    private Solucao repararParaAtingirLB(
+            Solucao solucao, boolean[] pedidosComFalha, BooleanSupplier tempoDisponivel) {
         int espacoRestante = instancia.ub() - solucao.totalUnidades();
-        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+        for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel.getAsBoolean(); pedido++) {
             if (solucao.pedidoSelecionado(pedido) || pedidosComFalha[pedido]) {
                 continue;
             }
@@ -383,6 +426,14 @@ public class ConstrutorRGRASP {
             Solucao solucao,
             boolean[] pedidosExcluidos,
             Estrategia estrategia) {
+        return montarListaRestrita(solucao, pedidosExcluidos, estrategia, () -> true);
+    }
+
+    private List<Integer> montarListaRestrita(
+            Solucao solucao,
+            boolean[] pedidosExcluidos,
+            Estrategia estrategia,
+            BooleanSupplier tempoDisponivel) {
         validarSolucao(solucao);
 
         int espacoRestante = instancia.ub() - solucao.totalUnidades();
@@ -391,7 +442,7 @@ public class ConstrutorRGRASP {
         }
 
         List<Candidato> candidatos = new ArrayList<>();
-        for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
+        for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel.getAsBoolean(); pedido++) {
             if (solucao.pedidoSelecionado(pedido)) {
                 continue;
             }
@@ -405,6 +456,10 @@ public class ConstrutorRGRASP {
             }
 
             candidatos.add(avaliarPedido(pedido, solucao, espacoRestante, estrategia));
+        }
+
+        if (!tempoDisponivel.getAsBoolean()) {
+            return List.of();
         }
 
         if (candidatos.isEmpty()) {
@@ -423,6 +478,13 @@ public class ConstrutorRGRASP {
             listaRestrita.add(candidatos.get(posicao).pedido());
         }
         return listaRestrita;
+    }
+
+    private Solucao melhorSolucaoViavel(Solucao atual, Solucao candidata) {
+        if (!candidata.viavel()) {
+            return atual;
+        }
+        return atual == null || candidata.objetivo() > atual.objetivo() ? candidata.copiar() : atual;
     }
 
     /**
