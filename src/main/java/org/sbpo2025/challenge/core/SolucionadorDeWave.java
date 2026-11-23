@@ -1,12 +1,13 @@
 package org.sbpo2025.challenge.core;
 
-import org.apache.commons.lang3.time.StopWatch;
-import org.sbpo2025.challenge.ChallengeSolution;
-
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
+import org.apache.commons.lang3.time.StopWatch;
+import org.sbpo2025.challenge.ChallengeSolution;
 
 /**
  * Fachada do solver: orquestra a construção, a busca local e a conversão da
@@ -119,21 +120,117 @@ public class SolucionadorDeWave {
     }
 
     /**
-     * Resolve a instância e devolve a wave no formato do framework.
+     * Retorna uma cópia da melhor solução interna registrada até o momento.
      *
-     * <p>O retorno deve conter os pedidos selecionados em
-     * {@link ChallengeSolution#orders()} e os corredores visitados em
-     * {@link ChallengeSolution#aisles()}, ambos sem elementos nulos. O
-     * contrato de {@link ChallengeSolution} permanece inalterado.
-     *
-     * <p>Enquanto a implementação não existe, retorna {@code null}.
+     * @return cópia da melhor solução, ou {@code null} se nenhuma foi registrada
+     */
+    public Solucao melhorSolucao() {
+        return melhorSolucao == null ? null : melhorSolucao.copiar();
+    }
+
+    /**
+     * Resolve a instância e devolve a wave no formato do framework,
+     * respeitando o limite de tempo global com margem de segurança.
      *
      * @param cronometro cronômetro iniciado pelo framework, usado para
      *                   controlar o tempo restante
-     * @return solução no formato do framework, ou {@code null} enquanto não
-     *         implementado
+     * @return melhor solução viável encontrada, ou {@code null} se nenhuma for viável
      */
     public ChallengeSolution resolver(StopWatch cronometro) {
+        long tempoDecorrido = (cronometro != null && cronometro.isStarted())
+                ? cronometro.getTime(TimeUnit.MILLISECONDS)
+                : 0L;
+        long tempoDisponivel = Math.max(
+                0L,
+                (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS) - tempoDecorrido);
+        return resolver(cronometro, tempoDisponivel);
+    }
+
+    /**
+     * Resolve a instância com um orçamento de tempo explícito em milissegundos.
+     *
+     * <p>Orquestra o loop principal do solucionador:
+     * <ol>
+     *   <li>Cria a {@link Instancia} uma única vez;</li>
+     *   <li>Repete: construir via R-GRASP, refinar via busca local, atualizar
+     *       a melhor solução global e os pesos reativos;</li>
+     *   <li>Garante pelo menos uma construção mesmo quando o orçamento de
+     *       tempo for nulo ou reduzido;</li>
+     *   <li>Converte a melhor solução viável encontrada com
+     *       {@link #paraChallengeSolution()};</li>
+     *   <li>Garante término sem laço infinito e nunca retorna solução inviável.</li>
+     * </ol>
+     *
+     * @param cronometro    cronômetro para controle de tempo (pode ser {@code null})
+     * @param tempoLimiteMs tempo máximo disponível para esta execução, em ms
+     * @return melhor solução viável encontrada, ou {@code null} se nenhuma for viável
+     */
+    public ChallengeSolution resolver(StopWatch cronometro, long tempoLimiteMs) {
+        this.melhorSolucao = null;
+
+        // 1. Criar a Instancia uma única vez
+        Instancia instancia = Instancia.criar(orders, aisles, nItems, waveSizeLB, waveSizeUB);
+
+        // Prepara o cronômetro para contagem de tempo
+        StopWatch relogio;
+        if (cronometro == null || cronometro.isStopped()) {
+            relogio = StopWatch.createStarted();
+        } else {
+            relogio = cronometro;
+            if (!relogio.isStarted()) {
+                relogio.start();
+            } else if (relogio.isSuspended()) {
+                relogio.resume();
+            }
+        }
+
+        long inicioMs = relogio.getTime(TimeUnit.MILLISECONDS);
+        long deadlineMs = inicioMs + Math.max(0L, tempoLimiteMs);
+
+        SplittableRandom aleatorio = new SplittableRandom();
+        ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, new CoberturaDeCorredores(), aleatorio);
+        BuscaLocal busca = new BuscaLocal(instancia);
+
+        // 2. Repetir: construir, buscar, atualizar melhor global e pesos reativos
+        // O loop do-while garante pelo menos uma construção mesmo com pouco tempo disponível
+        do {
+            // Construção Aisle-Centric com R-GRASP
+            ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
+            Solucao solucaoConstruida = construtor.construir(aleatorio, estrategia);
+
+            if (solucaoConstruida != null && solucaoConstruida.viavel()) {
+                if (melhorSolucao == null || solucaoConstruida.objetivo() > melhorSolucao.objetivo()) {
+                    registrarMelhorSolucao(solucaoConstruida);
+                }
+
+                // Refinamento com busca local enquanto houver tempo restante
+                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
+                long tempoRestante = deadlineMs - agora;
+
+                if (tempoRestante > 10L) {
+                    busca.reiniciarMemoriaDeCurtoPrazo();
+                    long tempoBusca = Math.min(tempoRestante, Parametros.TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS);
+                    Solucao solucaoMelhorada = busca.executarLAHC(solucaoConstruida, tempoBusca);
+
+                    if (solucaoMelhorada != null && solucaoMelhorada.viavel()) {
+                        if (melhorSolucao == null || solucaoMelhorada.objetivo() > melhorSolucao.objetivo()) {
+                            registrarMelhorSolucao(solucaoMelhorada);
+                        }
+                        construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
+                    }
+                }
+            }
+
+            // Atualização dos pesos reativos do R-GRASP
+            construtor.atualizarPesos();
+
+        } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
+
+        // 3. Converter com paraChallengeSolution() e retornar a melhor viável
+        if (melhorSolucao != null && melhorSolucao.viavel()) {
+            return paraChallengeSolution();
+        }
+
         return null;
     }
 }

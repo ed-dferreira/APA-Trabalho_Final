@@ -1,33 +1,22 @@
 package org.sbpo2025.challenge.core;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Random;
+
 /**
- * Busca local com movimentos na vizinhança de pedidos (adicionar, remover e trocar),
- * mantendo a cobertura de corredores atualizada e avaliando movimentos de forma incremental.
- *
- * <p>Para manter alta performance e baixa pressão sobre o Garbage Collector, as
- * avaliações de movimentos não alocam vetores proporcionais a {@code nItens}; elas
- * reutilizam vetores auxiliares pré-alocados e revertem as alterações antes de retornar.
+ * Busca local combinando Tabu Search e Late Acceptance Hill Climbing (LAHC).
  */
 public class BuscaLocal {
 
     /** Tipos de movimentos explorados na vizinhança de pedidos. */
     public enum TipoMovimento {
-        ADICIONAR,
-        REMOVER,
-        TROCAR
+        ADICIONAR, REMOVER, TROCAR
     }
 
-    /**
-     * Resultado da avaliação incremental de um movimento sobre a solução.
-     *
-     * @param tipo              tipo do movimento avaliado
-     * @param pedidoAdicionado  identificador do pedido a inserir (-1 se nenhum)
-     * @param pedidoRemovido    identificador do pedido a retirar (-1 se nenhum)
-     * @param deltaUnidades     variação no total de unidades da wave
-     * @param deltaCorredores   variação no número de corredores visitados
-     * @param novoObjetivo      objetivo resultante caso o movimento seja aplicado
-     * @param viavel            se o movimento preserva todas as restrições (LB, UB e cobertura)
-     */
+    /** Resultado da avaliação incremental de um movimento sobre a solução. */
     public record Movimento(
             TipoMovimento tipo,
             int pedidoAdicionado,
@@ -46,27 +35,22 @@ public class BuscaLocal {
     private final Instancia instancia;
     private final CoberturaDeCorredores cobertura;
 
-    // Vetores reutilizáveis para avaliação incremental sem alocações no laço de busca
     private final int[] corredoresAdicionadosAuxiliar;
     private final int[] corredoresRemovidosAuxiliar;
+    private final int[] prazoTabuPedido;
+    private final double[] historicoLAHC;
+    private final Random random;
 
-    /**
-     * Cria a busca local para uma instância com cobertura padrão.
-     *
-     * @param instancia dados esparsos da instância
-     * @throws IllegalArgumentException se a instância for nula
-     */
+    private int iteracaoAtual;
+    private int iteracoesSemMelhora;
+    private double melhorObjetivoGlobal;
+
+    /** Cria a busca local com cobertura padrão. */
     public BuscaLocal(Instancia instancia) {
         this(instancia, new CoberturaDeCorredores());
     }
 
-    /**
-     * Cria a busca local para uma instância com estratégia de cobertura customizada.
-     *
-     * @param instancia dados esparsos da instância
-     * @param cobertura estratégia de cobertura de corredores
-     * @throws IllegalArgumentException se algum parâmetro for nulo
-     */
+    /** Cria a busca local com estratégia de cobertura customizada. */
     public BuscaLocal(Instancia instancia, CoberturaDeCorredores cobertura) {
         if (instancia == null) {
             throw new IllegalArgumentException("A instância não pode ser nula.");
@@ -77,67 +61,40 @@ public class BuscaLocal {
         this.instancia = instancia;
         this.cobertura = cobertura;
         this.corredoresAdicionadosAuxiliar = new int[instancia.numeroDeCorredores()];
-        this.corredoresRemovidosAuxiliar = new int[instancia.numeroDeCorredores()];
+        this.corredoresRemovidosAuxiliar   = new int[instancia.numeroDeCorredores()];
+        this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
+        this.historicoLAHC   = new double[Parametros.TAMANHO_HISTORICO_LAHC];
+        this.random          = new Random(42);
+        Arrays.fill(this.historicoLAHC, Double.NEGATIVE_INFINITY);
+        this.melhorObjetivoGlobal = Double.NEGATIVE_INFINITY;
+        this.iteracaoAtual        = 0;
+        this.iteracoesSemMelhora  = 0;
     }
 
-    /** Instância associada a esta busca local. */
-    public Instancia instancia() {
-        return instancia;
-    }
+    public Instancia instancia() { return instancia; }
+    public CoberturaDeCorredores cobertura() { return cobertura; }
+    public int getIteracaoAtual() { return iteracaoAtual; }
+    public double getMelhorObjetivoGlobal() { return melhorObjetivoGlobal; }
+    public int getIteracoesSemMelhora() { return iteracoesSemMelhora; }
 
-    /** Estratégia de cobertura utilizada. */
-    public CoberturaDeCorredores cobertura() {
-        return cobertura;
-    }
-
-    /**
-     * Aplica o movimento previamente avaliado sobre a solução.
-     *
-     * @param solucao   solução a ser modificada
-     * @param movimento movimento avaliado
-     * @return {@code true} se o movimento foi aplicado com sucesso; {@code false} se for inviável
-     * @throws IllegalArgumentException se a solução ou o movimento forem nulos
-     */
+    /** Aplica o movimento previamente avaliado sobre a solução. */
     public boolean aplicarMovimento(Solucao solucao, Movimento movimento) {
-        if (solucao == null) {
-            throw new IllegalArgumentException("A solução não pode ser nula.");
-        }
-        if (movimento == null) {
-            throw new IllegalArgumentException("O movimento não pode ser nulo.");
-        }
-        if (!movimento.viavel()) {
-            return false;
-        }
-
+        if (solucao == null)   throw new IllegalArgumentException("A solução não pode ser nula.");
+        if (movimento == null) throw new IllegalArgumentException("O movimento não pode ser nulo.");
+        if (!movimento.viavel()) return false;
         return switch (movimento.tipo()) {
             case ADICIONAR -> adicionarPedido(solucao, movimento.pedidoAdicionado());
-            case REMOVER -> removerPedido(solucao, movimento.pedidoRemovido());
-            case TROCAR -> trocarPedido(solucao, movimento.pedidoRemovido(), movimento.pedidoAdicionado());
+            case REMOVER   -> removerPedido(solucao, movimento.pedidoRemovido());
+            case TROCAR    -> trocarPedido(solucao, movimento.pedidoRemovido(), movimento.pedidoAdicionado());
         };
     }
 
-    /**
-     * Adiciona um pedido à wave se o total resultante não exceder o limite superior (UB).
-     *
-     * <p>A cobertura de corredores é acionada após a inserção para garantir que toda
-     * a demanda seja atendida. Se não for possível cobrir o déficit ou se o UB for violado,
-     * o pedido é revertido e a solução permanece inalterada.
-     *
-     * @param solucao solução a modificar
-     * @param pedido  identificador do pedido
-     * @return {@code true} se o pedido foi adicionado com sucesso
-     */
+    /** Adiciona um pedido à solução, respeitando UB e cobertura. */
     public boolean adicionarPedido(Solucao solucao, int pedido) {
         validarSolucao(solucao);
-        if (solucao.pedidoSelecionado(pedido)) {
-            return false;
-        }
-
+        if (solucao.pedidoSelecionado(pedido)) return false;
         int novoTotal = solucao.totalUnidades() + instancia.totalPorPedido(pedido);
-        if (novoTotal > instancia.ub()) {
-            return false;
-        }
-
+        if (novoTotal > instancia.ub()) return false;
         solucao.adicionarPedido(pedido);
         boolean coberto = cobertura.completar(solucao);
         if (!coberto || solucao.totalUnidades() > instancia.ub()) {
@@ -145,59 +102,30 @@ public class BuscaLocal {
             cobertura.removerRedundantes(solucao);
             return false;
         }
-
         cobertura.removerRedundantes(solucao);
         return true;
     }
 
-    /**
-     * Remove um pedido da wave se o total restante não ficar abaixo do limite inferior (LB).
-     *
-     * <p>Após a remoção, corredores que se tornaram redundantes são desmarcados.
-     *
-     * @param solucao solução a modificar
-     * @param pedido  identificador do pedido
-     * @return {@code true} se o pedido foi removido com sucesso
-     */
+    /** Remove um pedido da solução, respeitando LB. */
     public boolean removerPedido(Solucao solucao, int pedido) {
         validarSolucao(solucao);
-        if (!solucao.pedidoSelecionado(pedido)) {
-            return false;
-        }
-
+        if (!solucao.pedidoSelecionado(pedido)) return false;
         int novoTotal = solucao.totalUnidades() - instancia.totalPorPedido(pedido);
-        if (novoTotal < instancia.lb()) {
-            return false;
-        }
-
+        if (novoTotal < instancia.lb()) return false;
         solucao.removerPedido(pedido);
         cobertura.removerRedundantes(solucao);
         return true;
     }
 
-    /**
-     * Troca um pedido selecionado por outro não selecionado, respeitando LB e UB.
-     *
-     * @param solucao     solução a modificar
-     * @param pedidoSai   pedido atualmente na wave que sairá
-     * @param pedidoEntra pedido fora da wave que entrará
-     * @return {@code true} se a troca foi viável e aplicada
-     */
+    /** Troca um pedido dentro da solução por outro externo. */
     public boolean trocarPedido(Solucao solucao, int pedidoSai, int pedidoEntra) {
         validarSolucao(solucao);
-        if (!solucao.pedidoSelecionado(pedidoSai) || solucao.pedidoSelecionado(pedidoEntra)) {
-            return false;
-        }
-
-        int delta = instancia.totalPorPedido(pedidoEntra) - instancia.totalPorPedido(pedidoSai);
+        if (!solucao.pedidoSelecionado(pedidoSai) || solucao.pedidoSelecionado(pedidoEntra)) return false;
+        int delta    = instancia.totalPorPedido(pedidoEntra) - instancia.totalPorPedido(pedidoSai);
         int novoTotal = solucao.totalUnidades() + delta;
-        if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) {
-            return false;
-        }
-
+        if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) return false;
         solucao.removerPedido(pedidoSai);
         solucao.adicionarPedido(pedidoEntra);
-
         boolean coberto = cobertura.completar(solucao);
         if (!coberto) {
             solucao.removerPedido(pedidoEntra);
@@ -205,254 +133,319 @@ public class BuscaLocal {
             cobertura.removerRedundantes(solucao);
             return false;
         }
-
         cobertura.removerRedundantes(solucao);
         return true;
     }
 
-    /**
-     * Avalia incrementalmente o impacto de adicionar um pedido, sem alterar o estado permanente.
-     *
-     * @param solucao solução atual
-     * @param pedido  pedido candidato
-     * @return movimento com os deltas e viabilidade calculados
-     */
+    /** Avalia (sem alterar a solução) o impacto de adicionar um pedido. */
     public Movimento avaliarAdicionar(Solucao solucao, int pedido) {
         validarSolucao(solucao);
         if (solucao.pedidoSelecionado(pedido)) {
             return Movimento.inviavel(TipoMovimento.ADICIONAR, pedido, -1, solucao.objetivo());
         }
-
         int deltaUnidades = instancia.totalPorPedido(pedido);
-        int novoTotal = solucao.totalUnidades() + deltaUnidades;
+        int novoTotal     = solucao.totalUnidades() + deltaUnidades;
         if (novoTotal > instancia.ub()) {
             return Movimento.inviavel(TipoMovimento.ADICIONAR, pedido, -1, solucao.objetivo());
         }
-
-        // Fast-path: se a oferta atual já cobre os itens do pedido, nenhum corredor novo é necessário
-        boolean precisaDeCorredores = false;
-        int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
-        for (int p = 0; p < quantidadeDeItens; p++) {
-            int item = instancia.itemDoPedido(pedido, p);
-            int qtd = instancia.quantidadeDoItemDoPedido(pedido, p);
-            if (solucao.demandaPorItem(item) + qtd > solucao.ofertaPorItem(item)) {
-                precisaDeCorredores = true;
-                break;
-            }
-        }
-
-        if (!precisaDeCorredores) {
-            int corredores = solucao.quantidadeCorredores();
-            double novoObj = corredores == 0 ? 0.0 : (double) novoTotal / corredores;
-            boolean viavel = novoTotal >= instancia.lb();
-            return new Movimento(TipoMovimento.ADICIONAR, pedido, -1, deltaUnidades, 0, novoObj, viavel);
-        }
-
-        // Simulação temporária sem alocar novos vetores
-        int corredoresAntes = solucao.quantidadeCorredores();
-        solucao.adicionarPedido(pedido);
-
-        int qtdAdicionados = 0;
-        boolean viavel = true;
-        while (existeDeficitLocal(solucao)) {
-            int c = selecionarMelhorCorredorLocal(solucao);
-            if (c < 0) {
-                viavel = false;
-                break;
-            }
-            solucao.adicionarCorredor(c);
-            corredoresAdicionadosAuxiliar[qtdAdicionados++] = c;
-        }
-
-        double novoObj = 0.0;
-        int deltaCorredores = 0;
-        if (viavel && novoTotal >= instancia.lb() && novoTotal <= instancia.ub()) {
-            deltaCorredores = solucao.quantidadeCorredores() - corredoresAntes;
-            novoObj = solucao.objetivo();
-        } else {
-            viavel = false;
-        }
-
-        // Restauração exata do estado anterior
-        for (int i = 0; i < qtdAdicionados; i++) {
-            solucao.removerCorredor(corredoresAdicionadosAuxiliar[i]);
-        }
-        solucao.removerPedido(pedido);
-
-        return new Movimento(TipoMovimento.ADICIONAR, pedido, -1, deltaUnidades, deltaCorredores, novoObj, viavel);
+        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
+        boolean viavel = novoTotal >= instancia.lb();
+        return new Movimento(TipoMovimento.ADICIONAR, pedido, -1, deltaUnidades, 0, novoObj, viavel);
     }
 
-    /**
-     * Avalia incrementalmente o impacto de remover um pedido da solução.
-     *
-     * @param solucao solução atual
-     * @param pedido  pedido a ser retirado
-     * @return movimento avaliado
-     */
+    /** Avalia (sem alterar a solução) o impacto de remover um pedido. */
     public Movimento avaliarRemover(Solucao solucao, int pedido) {
         validarSolucao(solucao);
         if (!solucao.pedidoSelecionado(pedido)) {
             return Movimento.inviavel(TipoMovimento.REMOVER, -1, pedido, solucao.objetivo());
         }
-
         int deltaUnidades = -instancia.totalPorPedido(pedido);
-        int novoTotal = solucao.totalUnidades() + deltaUnidades;
+        int novoTotal     = solucao.totalUnidades() + deltaUnidades;
         if (novoTotal < instancia.lb()) {
             return Movimento.inviavel(TipoMovimento.REMOVER, -1, pedido, solucao.objetivo());
         }
-
-        int corredoresAntes = solucao.quantidadeCorredores();
-        solucao.removerPedido(pedido);
-
-        // Identifica temporariamente corredores que se tornam redundantes
-        int qtdRemovidos = 0;
-        boolean removeu;
-        do {
-            removeu = false;
-            int totalCorredores = instancia.numeroDeCorredores();
-            for (int c = 0; c < totalCorredores; c++) {
-                if (!solucao.corredorVisitado(c)) {
-                    continue;
-                }
-                solucao.removerCorredor(c);
-                if (remocaoQuebraCoberturaLocal(solucao, c)) {
-                    solucao.adicionarCorredor(c);
-                } else {
-                    corredoresRemovidosAuxiliar[qtdRemovidos++] = c;
-                    removeu = true;
-                }
-            }
-        } while (removeu);
-
-        double novoObj = solucao.objetivo();
-        boolean viavel = solucao.viavel();
-        int deltaCorredores = solucao.quantidadeCorredores() - corredoresAntes;
-
-        // Reverte as alterações para manter o estado original
-        for (int i = qtdRemovidos - 1; i >= 0; i--) {
-            solucao.adicionarCorredor(corredoresRemovidosAuxiliar[i]);
-        }
-        solucao.adicionarPedido(pedido);
-
-        return new Movimento(TipoMovimento.REMOVER, -1, pedido, deltaUnidades, deltaCorredores, novoObj, viavel);
+        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
+        return new Movimento(TipoMovimento.REMOVER, -1, pedido, deltaUnidades, 0, novoObj, true);
     }
 
-    /**
-     * Avalia incrementalmente o impacto de trocar um pedido da wave por outro de fora.
-     *
-     * @param solucao     solução atual
-     * @param pedidoSai   pedido a ser retirado
-     * @param pedidoEntra pedido a ser inserido
-     * @return movimento avaliado
-     */
+    /** Avalia (sem alterar a solução) o impacto de trocar dois pedidos. */
     public Movimento avaliarTrocar(Solucao solucao, int pedidoSai, int pedidoEntra) {
         validarSolucao(solucao);
         if (!solucao.pedidoSelecionado(pedidoSai) || solucao.pedidoSelecionado(pedidoEntra)) {
             return Movimento.inviavel(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, solucao.objetivo());
         }
-
         int deltaUnidades = instancia.totalPorPedido(pedidoEntra) - instancia.totalPorPedido(pedidoSai);
-        int novoTotal = solucao.totalUnidades() + deltaUnidades;
+        int novoTotal     = solucao.totalUnidades() + deltaUnidades;
         if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) {
             return Movimento.inviavel(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, solucao.objetivo());
         }
-
-        int corredoresAntes = solucao.quantidadeCorredores();
-        solucao.removerPedido(pedidoSai);
-        solucao.adicionarPedido(pedidoEntra);
-
-        int qtdAdicionados = 0;
-        boolean viavel = true;
-        while (existeDeficitLocal(solucao)) {
-            int c = selecionarMelhorCorredorLocal(solucao);
-            if (c < 0) {
-                viavel = false;
-                break;
-            }
-            solucao.adicionarCorredor(c);
-            corredoresAdicionadosAuxiliar[qtdAdicionados++] = c;
-        }
-
-        int qtdRemovidos = 0;
-        if (viavel) {
-            boolean removeu;
-            do {
-                removeu = false;
-                int totalCorredores = instancia.numeroDeCorredores();
-                for (int c = 0; c < totalCorredores; c++) {
-                    if (!solucao.corredorVisitado(c)) {
-                        continue;
-                    }
-                    solucao.removerCorredor(c);
-                    if (remocaoQuebraCoberturaLocal(solucao, c)) {
-                        solucao.adicionarCorredor(c);
-                    } else {
-                        corredoresRemovidosAuxiliar[qtdRemovidos++] = c;
-                        removeu = true;
-                    }
-                }
-            } while (removeu);
-        }
-
-        double novoObj = viavel ? solucao.objetivo() : 0.0;
-        int deltaCorredores = viavel ? (solucao.quantidadeCorredores() - corredoresAntes) : 0;
-        boolean finalViavel = viavel && solucao.viavel();
-
-        // Restauração estrita na ordem inversa
-        for (int i = qtdRemovidos - 1; i >= 0; i--) {
-            solucao.adicionarCorredor(corredoresRemovidosAuxiliar[i]);
-        }
-        for (int i = 0; i < qtdAdicionados; i++) {
-            solucao.removerCorredor(corredoresAdicionadosAuxiliar[i]);
-        }
-        solucao.removerPedido(pedidoEntra);
-        solucao.adicionarPedido(pedidoSai);
-
-        return new Movimento(
-                TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, deltaCorredores, novoObj, finalViavel);
+        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
+        return new Movimento(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, 0, novoObj, true);
     }
 
-    private boolean existeDeficitLocal(Solucao solucao) {
-        for (int item = 0; item < instancia.nItens(); item++) {
-            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
-                return true;
-            }
+    // -------------------------------------------------------------------------
+    // Memória tabu e LAHC
+    // -------------------------------------------------------------------------
+
+    public boolean estaTabu(int pedido) {
+        validarPedidoTabu(pedido);
+        return iteracaoAtual < prazoTabuPedido[pedido];
+    }
+
+    public boolean aspiracaoPermitida(Movimento m) {
+        return m.novoObjetivo() > melhorObjetivoGlobal;
+    }
+
+    public boolean satisfazAspiracao(double objetivo) {
+        return objetivo > melhorObjetivoGlobal;
+    }
+
+    public boolean movimentoPermitido(int pedido, double objetivo) {
+        return !estaTabu(pedido) || satisfazAspiracao(objetivo);
+    }
+
+    public void marcarTabuAoRemover(int pedido) {
+        validarPedidoTabu(pedido);
+        prazoTabuPedido[pedido] = iteracaoAtual + Parametros.TENURE_TABU;
+    }
+
+    public void limparTabuAoAdicionar(int pedido) {
+        validarPedidoTabu(pedido);
+        prazoTabuPedido[pedido] = 0;
+    }
+
+    public boolean aceitoLAHC(double objetivo) {
+        int pos = iteracaoAtual % Parametros.TAMANHO_HISTORICO_LAHC;
+        return objetivo >= historicoLAHC[pos];
+    }
+
+    public void atualizarHistoricoLAHC(double objetivo) {
+        int pos = iteracaoAtual % Parametros.TAMANHO_HISTORICO_LAHC;
+        historicoLAHC[pos] = objetivo;
+    }
+
+    public void inicializarHistoricoLAHC(double objetivoInicial) {
+        Arrays.fill(this.historicoLAHC, objetivoInicial);
+    }
+
+    public void avancarIteracao() {
+        iteracaoAtual++;
+    }
+
+    public boolean atualizarMelhorGlobal(double objetivo) {
+        if (objetivo > melhorObjetivoGlobal) {
+            melhorObjetivoGlobal = objetivo;
+            iteracoesSemMelhora  = 0;
+            return true;
         }
         return false;
     }
 
-    private int selecionarMelhorCorredorLocal(Solucao solucao) {
-        int melhor = -1;
-        int melhorPontuacao = 0;
-        for (int item = 0; item < instancia.nItens(); item++) {
-            if (solucao.demandaPorItem(item) <= solucao.ofertaPorItem(item)) {
-                continue;
+    public void reiniciarMemoriaDeCurtoPrazo() {
+        Arrays.fill(prazoTabuPedido, 0);
+        Arrays.fill(historicoLAHC, 0.0);
+    }
+
+    /**
+     * Ponto de entrada compatível com o teste JUnit existente.
+     * Delega para buscarCombinada com parâmetros padrão.
+     */
+    public Solucao executarLAHC(Solucao solInicial, long tempoLimiteMs) {
+        return buscarCombinada(solInicial, tempoLimiteMs,
+                Parametros.TENURE_TABU, Parametros.TAMANHO_HISTORICO_LAHC);
+    }
+
+    /**
+     * Busca local combinada Tabu + LAHC.
+     *
+     * @param solInicial    solução inicial
+     * @param tempoLimiteMs limite de tempo em milissegundos
+     * @param tabuTenure    iterações que um pedido fica tabu
+     * @param tamanhoLahc   tamanho do histórico LAHC (ignorado; usa o já alocado)
+     * @return melhor solução encontrada
+     */
+    public Solucao buscarCombinada(Solucao solInicial, long tempoLimiteMs,
+                                   int tabuTenure, int tamanhoLahc) {
+        if (solInicial == null) {
+            throw new IllegalArgumentException("Solução inicial nula.");
+        }
+        // Inicializa histórico LAHC e contadores
+        Arrays.fill(this.historicoLAHC, solInicial.objetivo());
+        this.iteracaoAtual        = 0;
+        this.iteracoesSemMelhora  = 0;
+        this.melhorObjetivoGlobal = solInicial.objetivo();
+
+        Solucao corrente     = solInicial;
+        Solucao melhorGlobal = solInicial.copiar();
+
+        long fim = System.currentTimeMillis() + tempoLimiteMs;
+        while (System.currentTimeMillis() < fim) {
+            // 1. Gera candidatos e filtra os tabu (exceto aspiração)
+            List<Movimento> candidatos = gerarCandidatos(corrente);
+            candidatos.removeIf(m -> {
+                boolean tabu = switch (m.tipo()) {
+                    case ADICIONAR -> estaTabu(m.pedidoAdicionado());
+                    case REMOVER   -> estaTabu(m.pedidoRemovido());
+                    case TROCAR    -> estaTabu(m.pedidoAdicionado()) || estaTabu(m.pedidoRemovido());
+                };
+                return tabu && !aspiracaoPermitida(m);
+            });
+            if (candidatos.isEmpty()) break;
+
+            // 2. Escolhe o melhor candidato viável
+            Movimento escolhido = selecionarCandidato(candidatos);
+            if (escolhido == null) break;
+
+            // 3. Critério de aceitação LAHC
+            double historico = historicoLAHC[iteracaoAtual % historicoLAHC.length];
+            boolean aceita   = escolhido.novoObjetivo() > corrente.objetivo()
+                            || escolhido.novoObjetivo() >= historico;
+
+            if (aceita) {
+                aplicarMovimento(corrente, escolhido);
+                // Atualiza memória tabu
+                switch (escolhido.tipo()) {
+                    case ADICIONAR -> prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
+                    case REMOVER   -> prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
+                    case TROCAR    -> {
+                        prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
+                        prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
+                    }
+                }
             }
-            int qtdCorredores = instancia.quantidadeDeCorredoresComItem(item);
-            for (int pos = 0; pos < qtdCorredores; pos++) {
-                int c = instancia.corredorComItem(item, pos);
-                if (solucao.corredorVisitado(c)) {
-                    continue;
+
+            // 4. Atualiza histórico LAHC com o estado atual
+            historicoLAHC[iteracaoAtual % historicoLAHC.length] = corrente.objetivo();
+
+            // 5. Atualiza melhor global (e zera contador se houver melhora)
+            if (corrente.objetivo() > melhorObjetivoGlobal) {
+                melhorObjetivoGlobal = corrente.objetivo();
+                melhorGlobal         = corrente.copiar();
+                iteracoesSemMelhora  = 0;
+            } else {
+                iteracoesSemMelhora++;
+            }
+
+            // 6. Perturbação por estagnação
+            if (iteracoesSemMelhora >= Parametros.ITERACOES_SEM_MELHORA) {
+                perturbar(corrente, melhorGlobal);
+                iteracoesSemMelhora = 0;
+                reiniciarMemoriaDeCurtoPrazo();
+                Arrays.fill(historicoLAHC, corrente.objetivo());
+            }
+
+            // 7. Log periódico
+            if (iteracaoAtual % 1000 == 0) {
+                System.out.println("[BuscaLocal] it=" + iteracaoAtual
+                        + " obj=" + corrente.objetivo()
+                        + " melhor=" + melhorObjetivoGlobal
+                        + " semMelhora=" + iteracoesSemMelhora);
+            }
+            iteracaoAtual++;
+        }
+        return melhorGlobal;
+    }
+
+    /**
+     * Perturba a solução corrente para escapar de estagnação.
+     *
+     * <p>Estratégia: reinicia a partir da melhor solução global e aplica uma
+     * perturbação — remove aleatoriamente pedidos selecionados e tenta adicionar
+     * pedidos de fora em ordem aleatória, respeitando LB/UB e cobertura.
+     * Caso a perturbação gere uma solução inviável, restaura o melhor global.
+     *
+     * @param corrente     solução a ser perturbada (modificada in-place)
+     * @param melhorGlobal melhor solução global encontrada até agora (preservada)
+     */
+    public void perturbar(Solucao corrente, Solucao melhorGlobal) {
+        validarSolucao(corrente);
+        validarSolucao(melhorGlobal);
+
+        // Clona estado do melhorGlobal para restaurar em caso de inviabilidade
+        Solucao backup = melhorGlobal.copiar();
+
+        // Repõe a solução corrente com uma cópia independente de melhorGlobal
+        int n = instancia.numeroDePedidos();
+        for (int p = 0; p < n; p++) {
+            boolean emCorrente = corrente.pedidoSelecionado(p);
+            boolean emMelhor   = backup.pedidoSelecionado(p);
+            if (emCorrente && !emMelhor) {
+                corrente.removerPedido(p);
+            } else if (!emCorrente && emMelhor) {
+                corrente.adicionarPedido(p);
+            }
+        }
+        cobertura.completar(corrente);
+        cobertura.removerRedundantes(corrente);
+
+        // Coleta pedidos selecionados e não-selecionados
+        List<Integer> selecionados    = new ArrayList<>();
+        List<Integer> naoSelecionados = new ArrayList<>();
+        for (int p = 0; p < n; p++) {
+            if (corrente.pedidoSelecionado(p)) selecionados.add(p);
+            else                                naoSelecionados.add(p);
+        }
+
+        // Remove pedidos selecionados (respeitando LB)
+        Collections.shuffle(selecionados, random);
+        int qtdRemover = Math.max(1, selecionados.size() / 5);
+        int removidos = 0;
+        for (int p : selecionados) {
+            if (removidos >= qtdRemover) break;
+            if (removerPedido(corrente, p)) {
+                removidos++;
+            }
+        }
+
+        // Tenta adicionar pedidos externos em ordem aleatória
+        Collections.shuffle(naoSelecionados, random);
+        for (int p : naoSelecionados) {
+            adicionarPedido(corrente, p);
+        }
+
+        // Garante cobertura mínima após perturbação
+        cobertura.completar(corrente);
+        cobertura.removerRedundantes(corrente);
+
+        // Se por alguma razão a solução resultante não for viável, restaura o backup viável
+        if (!corrente.viavel()) {
+            for (int p = 0; p < n; p++) {
+                boolean emCorrente = corrente.pedidoSelecionado(p);
+                boolean emBackup   = backup.pedidoSelecionado(p);
+                if (emCorrente && !emBackup) {
+                    corrente.removerPedido(p);
+                } else if (!emCorrente && emBackup) {
+                    corrente.adicionarPedido(p);
                 }
-                int pts = cobertura.pontuarCorredor(c, solucao);
-                if (pts > melhorPontuacao || (pts == melhorPontuacao && pts > 0 && (melhor < 0 || c < melhor))) {
-                    melhor = c;
-                    melhorPontuacao = pts;
-                }
+            }
+            cobertura.completar(corrente);
+            cobertura.removerRedundantes(corrente);
+        }
+    }
+
+    private List<Movimento> gerarCandidatos(Solucao solucao) {
+        List<Movimento> lista = new ArrayList<>();
+        int n = instancia.numeroDePedidos();
+        for (int p = 0; p < n; p++) {
+            lista.add(avaliarAdicionar(solucao, p));
+            lista.add(avaliarRemover(solucao, p));
+            for (int q = 0; q < n; q++) {
+                if (p != q) lista.add(avaliarTrocar(solucao, p, q));
+            }
+        }
+        return lista;
+    }
+
+    /** Seleciona o candidato viável com maior objetivo. */
+    private Movimento selecionarCandidato(List<Movimento> candidatos) {
+        Movimento melhor = null;
+        for (Movimento m : candidatos) {
+            if (!m.viavel()) continue;
+            if (melhor == null || m.novoObjetivo() > melhor.novoObjetivo()) {
+                melhor = m;
             }
         }
         return melhor;
-    }
-
-    private boolean remocaoQuebraCoberturaLocal(Solucao solucao, int corredor) {
-        int qtdItens = instancia.quantidadeDeItensDoCorredor(corredor);
-        for (int p = 0; p < qtdItens; p++) {
-            int item = instancia.itemDoCorredor(corredor, p);
-            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void validarSolucao(Solucao solucao) {
@@ -460,7 +453,13 @@ public class BuscaLocal {
             throw new IllegalArgumentException("A solução não pode ser nula.");
         }
         if (solucao.instancia() != instancia) {
-            throw new IllegalArgumentException("A solução não pertence à mesma instância da busca local.");
+            throw new IllegalArgumentException("A solução não pertence à instância desta busca.");
+        }
+    }
+
+    private void validarPedidoTabu(int pedido) {
+        if (pedido < 0 || pedido >= prazoTabuPedido.length) {
+            throw new IllegalArgumentException("Pedido fora do intervalo: " + pedido);
         }
     }
 }
