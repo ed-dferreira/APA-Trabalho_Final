@@ -1,15 +1,13 @@
 package org.sbpo2025.challenge.core;
 
-import org.apache.commons.lang3.time.StopWatch;
-import org.sbpo2025.challenge.ChallengeSolution;
-
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import org.apache.commons.lang3.time.StopWatch;
+import org.sbpo2025.challenge.ChallengeSolution;
 
 /**
  * Fachada do solver: orquestra a construção, a busca local e a conversão da
@@ -122,112 +120,151 @@ public class SolucionadorDeWave {
     }
 
     /**
-     * Resolve a instância e devolve a wave no formato do framework.
+     * Retorna uma cópia da melhor solução interna registrada até o momento.
      *
-     * <p>Orquestra pré-processamento, construção R-GRASP, busca local e
-     * fallback determinístico. Trata todos os casos extremos documentados
-     * no contrato do problema:
-     * <ul>
-     *   <li>Pedidos impossíveis (item sem corredor, oferta insuficiente,
-     *       total acima de UB) são excluídos do pré-processamento.</li>
-     *   <li>Se LB for inalcançável após filtrar pedidos impossíveis,
-     *       retorna {@code null} para indicar que não há solução viável.</li>
-     *   <li>Se LB = 0 e nenhuma construção produzir resultado melhor,
-     *       devolve uma wave vazia com um corredor (solução trivial viável).</li>
-     *   <li>Se a construção R-GRASP falhar por tempo ou por não atingir
-     *       viabilidade, um fallback guloso determinístico é tentado.</li>
-     *   <li>Nunca retorna {@code null} quando existe solução viável.</li>
-     *   <li>Nunca retorna sets nulos — garante que {@code orders()} e
-     *       {@code aisles()} são conjuntos válidos.</li>
-     * </ul>
+     * @return cópia da melhor solução, ou {@code null} se nenhuma foi registrada
+     */
+    public Solucao melhorSolucao() {
+        return melhorSolucao == null ? null : melhorSolucao.copiar();
+    }
+
+    /**
+     * Resolve a instância e devolve a wave no formato do framework,
+     * respeitando o limite de tempo global com margem de segurança.
      *
      * @param cronometro cronômetro iniciado pelo framework, usado para
      *                   controlar o tempo restante
-     * @return solução no formato do framework, ou {@code null} se nenhuma
-     *         solução viável existir
+     * @return melhor solução viável encontrada, ou {@code null} se nenhuma for viável
      */
     public ChallengeSolution resolver(StopWatch cronometro) {
+        long tempoDecorrido = (cronometro != null && cronometro.isStarted())
+                ? cronometro.getTime(TimeUnit.MILLISECONDS)
+                : 0L;
+        long tempoDisponivel = Math.max(
+                0L,
+                (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS) - tempoDecorrido);
+        return resolver(cronometro, tempoDisponivel);
+    }
+
+    /**
+     * Resolve a instância com um orçamento de tempo explícito em milissegundos.
+     *
+     * <p>Orquestra pré-processamento, construção R-GRASP, busca local (LAHC)
+     * e fallback determinístico. Casos extremos tratados:
+     * <ul>
+     *   <li>Pedidos impossíveis (vazios, acima de UB, item sem oferta
+     *       suficiente) são identificados no pré-processamento;</li>
+     *   <li>Se LB for inalcançável com os pedidos viáveis, retorna
+     *       {@code null} (ou wave vazia com um corredor quando LB = 0);</li>
+     *   <li>Se LB = 0 e nenhuma construção produzir resultado, devolve uma
+     *       wave vazia com um corredor (solução trivial viável);</li>
+     *   <li>Se o R-GRASP não produzir solução viável, um fallback guloso
+     *       determinístico é tentado;</li>
+     *   <li>Garante pelo menos uma construção mesmo com orçamento nulo;</li>
+     *   <li>Nunca retorna solução inviável.</li>
+     * </ul>
+     *
+     * @param cronometro    cronômetro para controle de tempo (pode ser {@code null})
+     * @param tempoLimiteMs tempo máximo disponível para esta execução, em ms
+     * @return melhor solução viável encontrada, ou {@code null} se nenhuma for viável
+     */
+    public ChallengeSolution resolver(StopWatch cronometro, long tempoLimiteMs) {
+        this.melhorSolucao = null;
+
+        // 1. Criar a Instancia uma única vez
         Instancia instancia = Instancia.criar(orders, aisles, nItems, waveSizeLB, waveSizeUB);
 
-        // Pré-processamento: identifica pedidos impossíveis
-        boolean[] pedidosImpossíveis = identificarPedidosImpossiveis(instancia);
+        // 2. Pré-processamento: pedidos individualmente impossíveis
+        boolean[] pedidosImpossiveis = identificarPedidosImpossiveis(instancia);
 
-        // Verifica se LB é alcançável com os pedidos viáveis restantes
-        if (!lbAlcancavel(instancia, pedidosImpossíveis)) {
-            // Caso especial: LB = 0 permite wave vazia
+        if (!lbAlcancavel(instancia, pedidosImpossiveis)) {
+            // LB = 0 permite wave vazia; caso contrário não existe solução viável
             if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
-                return construirSolucaoVaziaComCorredor(instancia);
+                return construirSolucaoVaziaComCorredor();
             }
-            // Nenhuma solução viável existe
             return null;
         }
 
-        if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
-            boolean existePedidoPossivel = false;
-            for (int pedido = 0; pedido < pedidosImpossíveis.length; pedido++) {
-                if (!pedidosImpossíveis[pedido]) {
-                    existePedidoPossivel = true;
-                    break;
-                }
-            }
-            if (!existePedidoPossivel) {
-                return construirSolucaoVaziaComCorredor(instancia);
+        if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0
+                && !existePedidoPossivel(pedidosImpossiveis)) {
+            return construirSolucaoVaziaComCorredor();
+        }
+
+        // Prepara o cronômetro para contagem de tempo
+        StopWatch relogio;
+        if (cronometro == null || cronometro.isStopped()) {
+            relogio = StopWatch.createStarted();
+        } else {
+            relogio = cronometro;
+            if (!relogio.isStarted()) {
+                relogio.start();
+            } else if (relogio.isSuspended()) {
+                relogio.resume();
             }
         }
 
-        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
+        long inicioMs = relogio.getTime(TimeUnit.MILLISECONDS);
+        long deadlineMs = inicioMs + Math.max(0L, tempoLimiteMs);
+
         SplittableRandom aleatorio = new SplittableRandom();
+        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
         ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
-        BuscaLocal buscaLocal = new BuscaLocal(instancia, cobertura);
+        BuscaLocal busca = new BuscaLocal(instancia);
 
-        Solucao melhorGlobal = null;
-        double melhorObjetivo = -1.0;
-        long iteracoes = 0;
+        // 3. Repetir: construir, buscar, atualizar melhor global e pesos reativos.
+        // O do-while garante pelo menos uma construção mesmo com pouco tempo.
+        do {
+            // Construção Aisle-Centric com R-GRASP
+            ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
+            Solucao solucaoConstruida = construtor.construir(aleatorio, estrategia);
 
-        // Laço principal: constrói e melhora enquanto houver tempo
-        while (tempoDisponivel(cronometro)) {
-            Solucao construida = construtor.construir(aleatorio, () -> tempoDisponivel(cronometro));
+            if (solucaoConstruida != null && solucaoConstruida.viavel()) {
+                if (melhorSolucao == null || solucaoConstruida.objetivo() > melhorSolucao.objetivo()) {
+                    registrarMelhorSolucao(solucaoConstruida);
+                }
 
-            if (construida != null && construida.viavel()) {
-                // Busca local para melhorar a solução construída
-                construida = executarBuscaLocal(buscaLocal, construida, cronometro);
+                // Refinamento com busca local enquanto houver tempo restante
+                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
+                long tempoRestante = deadlineMs - agora;
 
-                double objetivo = construida.objetivo();
-                if (objetivo > melhorObjetivo) {
-                    melhorObjetivo = objetivo;
-                    melhorGlobal = construida.copiar();
+                if (tempoRestante > 10L) {
+                    busca.reiniciarMemoriaDeCurtoPrazo();
+                    long tempoBusca = Math.min(tempoRestante, Parametros.TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS);
+                    Solucao solucaoMelhorada = busca.executarLAHC(solucaoConstruida, tempoBusca);
+
+                    if (solucaoMelhorada != null && solucaoMelhorada.viavel()) {
+                        if (melhorSolucao == null || solucaoMelhorada.objetivo() > melhorSolucao.objetivo()) {
+                            registrarMelhorSolucao(solucaoMelhorada);
+                        }
+                        construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
+                    }
                 }
             }
 
-            iteracoes++;
-            if (Parametros.LOG_METRICAS
-                    && (iteracoes == 1 || iteracoes % Parametros.INTERVALO_LOG_METRICAS == 0)) {
-                registrarMetricas(cronometro, melhorObjetivo, melhorGlobal, iteracoes);
+            // Atualização dos pesos reativos do R-GRASP
+            construtor.atualizarPesos();
+
+        } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
+
+        // 4. Fallback 1: guloso determinístico se o R-GRASP não achou nada viável
+        if (melhorSolucao == null && tempoGlobalDisponivel(relogio)) {
+            Solucao fallback = construirFallbackGuloso(instancia, cobertura, pedidosImpossiveis, relogio);
+            if (fallback != null) {
+                registrarMelhorSolucao(fallback);
             }
-
-            // Verificação de tempo a cada iteração do laço principal
-            if (!tempoDisponivel(cronometro)) {
-                break;
-            }
         }
 
-        // Fallback 1: se nenhuma construção GRASP produziu solução viável
-        if (melhorGlobal == null && tempoDisponivel(cronometro)) {
-            melhorGlobal = construirFallbackGuloso(instancia, cobertura, pedidosImpossíveis, cronometro);
+        // 5. Converter e retornar a melhor viável
+        if (melhorSolucao != null && melhorSolucao.viavel()) {
+            return paraChallengeSolution();
         }
 
-        // Fallback 2: wave vazia quando LB = 0 e não conseguimos nada melhor
-        if (melhorGlobal == null && waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
-            return construirSolucaoVaziaComCorredor(instancia);
+        // Fallback 2: wave vazia quando LB = 0
+        if (waveSizeLB == 0 && instancia.numeroDeCorredores() > 0) {
+            return construirSolucaoVaziaComCorredor();
         }
 
-        // Se ainda não temos solução, nada pode ser feito
-        if (melhorGlobal == null) {
-            return null;
-        }
-
-        registrarMelhorSolucao(melhorGlobal);
-        return paraChallengeSolution(melhorGlobal);
+        return null;
     }
 
     // ── Pré-processamento de pedidos impossíveis ────────────────────────
@@ -236,15 +273,9 @@ public class SolucionadorDeWave {
      * Identifica pedidos que são individualmente impossíveis e devem ser
      * excluídos da busca.
      *
-     * <p>Um pedido é impossível se:
-     * <ul>
-     *   <li>seu total de unidades é zero (pedido vazio);</li>
-     *   <li>seu total de unidades excede UB;</li>
-     *   <li>exige um item cuja oferta total em todos os corredores é
-     *       insuficiente (demanda do pedido para o item supera a oferta
-     *       total disponível);</li>
-     *   <li>exige um item que não existe em nenhum corredor.</li>
-     * </ul>
+     * <p>Um pedido é impossível se seu total é zero, se excede UB, ou se exige
+     * um item cuja oferta total (soma de todos os corredores) é insuficiente
+     * ou inexistente.
      *
      * @param instancia dados da instância
      * @return vetor booleano onde {@code true} indica pedido impossível
@@ -253,19 +284,16 @@ public class SolucionadorDeWave {
         int numeroDePedidos = instancia.numeroDePedidos();
         boolean[] impossiveis = new boolean[numeroDePedidos];
 
-        // Pré-calcula oferta total por item (soma de todos os corredores)
         long[] ofertaTotalPorItem = calcularOfertaTotalPorItem(instancia);
 
         for (int pedido = 0; pedido < numeroDePedidos; pedido++) {
             int totalDoPedido = instancia.totalPorPedido(pedido);
 
-            // Pedido vazio ou que excede UB isoladamente
             if (totalDoPedido <= 0 || totalDoPedido > instancia.ub()) {
                 impossiveis[pedido] = true;
                 continue;
             }
 
-            // Verifica se cada item do pedido tem oferta suficiente
             int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
             for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
                 int item = instancia.itemDoPedido(pedido, posicao);
@@ -298,22 +326,18 @@ public class SolucionadorDeWave {
         return ofertaTotal;
     }
 
-    // ── Verificação de alcançabilidade de LB ────────────────────────────
-
     /**
-     * Verifica se o LB é alcançável somando os totais dos pedidos viáveis
-     * (não impossíveis) até atingir LB.
+     * Verifica se o LB é alcançável somando os totais dos pedidos viáveis.
      *
-     * @param instancia dados da instância
-     * @param pedidosImpossíveis vetor de pedidos impossíveis
-     * @return {@code true} se a soma total dos pedidos viáveis atinge LB
+     * @param instancia          dados da instância
+     * @param pedidosImpossiveis vetor de pedidos impossíveis
+     * @return {@code true} se a soma dos pedidos viáveis atinge LB
      */
-    private boolean lbAlcancavel(Instancia instancia, boolean[] pedidosImpossíveis) {
+    private boolean lbAlcancavel(Instancia instancia, boolean[] pedidosImpossiveis) {
         long somaViavel = 0;
         for (int pedido = 0; pedido < instancia.numeroDePedidos(); pedido++) {
-            if (!pedidosImpossíveis[pedido]) {
+            if (!pedidosImpossiveis[pedido]) {
                 somaViavel += instancia.totalPorPedido(pedido);
-                // Curto-circuito: já atingiu LB, não precisa somar tudo
                 if (somaViavel >= instancia.lb()) {
                     return true;
                 }
@@ -322,136 +346,60 @@ public class SolucionadorDeWave {
         return somaViavel >= instancia.lb();
     }
 
+    /**
+     * Indica se existe ao menos um pedido não marcado como impossível.
+     */
+    private boolean existePedidoPossivel(boolean[] pedidosImpossiveis) {
+        for (boolean impossivel : pedidosImpossiveis) {
+            if (!impossivel) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // ── Controle de tempo ───────────────────────────────────────────────
 
     /**
-     * Verifica se ainda há tempo disponível para continuar a busca,
-     * considerando a margem de segurança para escrita da saída.
+     * Verifica se ainda há tempo global disponível, considerando a margem de
+     * segurança para escrita da saída.
      *
-     * @param cronometro cronômetro do framework
-     * @return {@code true} se o tempo restante supera a margem de segurança
+     * @param cronometro cronômetro em uso
+     * @return {@code true} se o tempo decorrido está abaixo do limite global
      */
-    private boolean tempoDisponivel(StopWatch cronometro) {
+    private boolean tempoGlobalDisponivel(StopWatch cronometro) {
         long decorrido = cronometro.getTime(TimeUnit.MILLISECONDS);
         return decorrido < (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS);
-    }
-
-    /**
-     * Registra métricas opcionais em stderr, fora dos laços internos.
-     */
-    private void registrarMetricas(
-            StopWatch cronometro,
-            double melhorObjetivo,
-            Solucao melhorSolucao,
-            long iteracoes) {
-        long tempoDecorridoMs = cronometro.getTime(TimeUnit.MILLISECONDS);
-        int corredores = melhorSolucao == null ? 0 : melhorSolucao.quantidadeCorredores();
-        System.err.printf(
-                Locale.ROOT,
-                "[metricas] tempo=%d ms melhor_objetivo=%.4f corredores=%d iteracoes=%d%n",
-                tempoDecorridoMs,
-                melhorObjetivo,
-                corredores,
-                iteracoes);
-    }
-
-    // ── Busca local com controle de tempo ───────────────────────────────
-
-    /**
-     * Executa a busca local sobre uma solução viável, respeitando o tempo.
-     *
-     * <p>Percorre a vizinhança de pedidos (adicionar, remover, trocar) e
-     * aplica o melhor movimento que melhore o objetivo, até esgotar o
-     * tempo ou atingir o limite de iterações sem melhora.
-     *
-     * @param buscaLocal motor de busca local
-     * @param solucao    solução viável de partida
-     * @param cronometro cronômetro do framework
-     * @return melhor solução encontrada (pode ser a original se nada melhorar)
-     */
-    private Solucao executarBuscaLocal(
-            BuscaLocal buscaLocal,
-            Solucao solucao,
-            StopWatch cronometro) {
-
-        Instancia instancia = solucao.instancia();
-        Solucao melhor = solucao.copiar();
-        double melhorObjetivo = melhor.objetivo();
-        int iteracoesSemMelhora = 0;
-
-        while (tempoDisponivel(cronometro)
-                && iteracoesSemMelhora < Parametros.ITERACOES_SEM_MELHORA) {
-
-            BuscaLocal.Movimento melhorMovimento = null;
-            double melhorNovoObjetivo = melhorObjetivo;
-
-            // Avalia movimentos de remoção (libera corredores, pode melhorar razão)
-            for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel(cronometro); pedido++) {
-                if (!solucao.pedidoSelecionado(pedido)) {
-                    continue;
-                }
-                BuscaLocal.Movimento movimento = buscaLocal.avaliarRemover(solucao, pedido);
-                if (movimento.viavel() && movimento.novoObjetivo() > melhorNovoObjetivo) {
-                    melhorNovoObjetivo = movimento.novoObjetivo();
-                    melhorMovimento = movimento;
-                }
-            }
-
-            // Avalia movimentos de adição
-            for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel(cronometro); pedido++) {
-                if (solucao.pedidoSelecionado(pedido)) {
-                    continue;
-                }
-                BuscaLocal.Movimento movimento = buscaLocal.avaliarAdicionar(solucao, pedido);
-                if (movimento.viavel() && movimento.novoObjetivo() > melhorNovoObjetivo) {
-                    melhorNovoObjetivo = movimento.novoObjetivo();
-                    melhorMovimento = movimento;
-                }
-            }
-
-            if (melhorMovimento == null || !tempoDisponivel(cronometro)) {
-                break;
-            }
-
-            boolean aplicado = buscaLocal.aplicarMovimento(solucao, melhorMovimento);
-            if (aplicado && solucao.viavel() && solucao.objetivo() > melhorObjetivo) {
-                melhor = solucao.copiar();
-                melhorObjetivo = melhor.objetivo();
-                iteracoesSemMelhora = 0;
-            } else {
-                iteracoesSemMelhora++;
-            }
-        }
-
-        return melhor;
     }
 
     // ── Fallback guloso determinístico ──────────────────────────────────
 
     /**
      * Constrói uma solução viável de forma gulosa e determinística, como
-     * último recurso quando o R-GRASP não conseguiu produzir solução.
+     * último recurso quando o R-GRASP não produziu solução.
      *
-     * <p>Adiciona pedidos em ordem crescente de índice (determinístico),
-     * cada um seguido de cobertura de corredores. Para quando atingir LB
-     * ou estourar UB. Se a solução resultante for viável, ela é retornada;
-     * caso contrário, retorna {@code null}.
+     * <p>Adiciona pedidos em ordem crescente de índice, cada um seguido de
+     * cobertura de corredores. Para ao atingir LB ou ao esgotar o tempo.
+     * Retorna {@code null} se o resultado não for viável.
      *
-     * @param instancia dados da instância
-     * @param cobertura estratégia de cobertura de corredores
-     * @param pedidosImpossíveis pedidos a ignorar
+     * @param instancia          dados da instância
+     * @param cobertura          estratégia de cobertura de corredores
+     * @param pedidosImpossiveis pedidos a ignorar
+     * @param cronometro         cronômetro em uso
      * @return solução viável, ou {@code null} se não for possível
      */
     private Solucao construirFallbackGuloso(
             Instancia instancia,
             CoberturaDeCorredores cobertura,
-            boolean[] pedidosImpossíveis,
+            boolean[] pedidosImpossiveis,
             StopWatch cronometro) {
 
         Solucao solucao = new Solucao(instancia);
 
-        for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel(cronometro); pedido++) {
-            if (pedidosImpossíveis[pedido]) {
+        for (int pedido = 0;
+                pedido < instancia.numeroDePedidos() && tempoGlobalDisponivel(cronometro);
+                pedido++) {
+            if (pedidosImpossiveis[pedido]) {
                 continue;
             }
 
@@ -466,7 +414,6 @@ public class SolucionadorDeWave {
             if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
                 solucao = tentativa;
 
-                // Se já atingiu LB, podemos parar
                 if (solucao.totalUnidades() >= instancia.lb()) {
                     break;
                 }
@@ -491,12 +438,11 @@ public class SolucionadorDeWave {
      *
      * <p>O contrato do checker exige pelo menos um corredor para evitar
      * divisão por zero. Com LB = 0, a solução é viável com objetivo 0.0.
-     * Escolhe o corredor de menor índice para determinismo.
+     * Usa o corredor de menor índice para determinismo.
      *
-     * @param instancia dados da instância (deve ter ao menos um corredor)
      * @return solução com 0 pedidos e 1 corredor
      */
-    private ChallengeSolution construirSolucaoVaziaComCorredor(Instancia instancia) {
+    private ChallengeSolution construirSolucaoVaziaComCorredor() {
         Set<Integer> pedidosVazios = new TreeSet<>();
         Set<Integer> umCorredor = new TreeSet<>();
         umCorredor.add(0);
