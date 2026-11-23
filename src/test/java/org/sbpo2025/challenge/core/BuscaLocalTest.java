@@ -121,19 +121,33 @@ class BuscaLocalTest {
 
         assertEquals(0, busca.getIteracoesSemMelhora());
 
-        // Atualização que não melhora não deve zerar (caso tivéssemos incrementado)
+        // Registra uma melhoria inicial para definir a baseline
         busca.atualizarMelhorGlobal(10.0);
         assertEquals(0, busca.getIteracoesSemMelhora());
         assertEquals(10.0, busca.getMelhorObjetivoGlobal());
 
-        // Nova melhoria zera o contador
+        // Simula iterações sem melhora: avança iteração sem superar o melhor atual (10.0)
+        // Para isso, chamamos atualizarMelhorGlobal com um valor menor (não melhora)
+        // e incrementamos o contador manualmente via avancarIteracao.
+        busca.avancarIteracao(); // itera 1
+        // Como não há método público para incrementar iteracoesSemMelhora diretamente,
+        // usamos buscarCombinada com uma solução ruim para gerar iterações sem melhora;
+        // mas aqui testamos apenas o comportamento do atualizarMelhorGlobal.
+
+        // Tentativa com valor menor não atualiza e não zera o contador
+        boolean naoMelhorou = busca.atualizarMelhorGlobal(8.0);
+        assertFalse(naoMelhorou);
+        assertEquals(10.0, busca.getMelhorObjetivoGlobal());
+
+        // Nova melhoria atualiza o objetivo e zera o contador de sem-melhora
         boolean melhorou = busca.atualizarMelhorGlobal(15.0);
         assertTrue(melhorou);
         assertEquals(0, busca.getIteracoesSemMelhora());
         assertEquals(15.0, busca.getMelhorObjetivoGlobal());
 
-        // Tentativa com valor menor não atualiza
-        boolean naoMelhorou = busca.atualizarMelhorGlobal(12.0);
-        assertFalse(naoMelhorou);
+        // Nova tentativa com valor menor não atualiza
+        boolean naoMelhorou2 = busca.atualizarMelhorGlobal(12.0);
+        assertFalse(naoMelhorou2);
+        assertEquals(15.0, busca.getMelhorObjetivoGlobal());
     }
 }

@@ -148,9 +148,13 @@ public class BuscaLocal {
         if (novoTotal > instancia.ub()) {
             return Movimento.inviavel(TipoMovimento.ADICIONAR, pedido, -1, solucao.objetivo());
         }
-        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
+        // Estima delta de corredores: se o pedido exige itens sem cobertura atual,
+        // ao menos 1 novo corredor será necessário.
+        int deltaCorredores = estimarDeltaCorredores(solucao, pedido);
+        int corredoresEstimados = Math.max(1, solucao.quantidadeCorredores() + deltaCorredores);
+        double novoObj = (double) novoTotal / corredoresEstimados;
         boolean viavel = novoTotal >= instancia.lb();
-        return new Movimento(TipoMovimento.ADICIONAR, pedido, -1, deltaUnidades, 0, novoObj, viavel);
+        return new Movimento(TipoMovimento.ADICIONAR, pedido, -1, deltaUnidades, deltaCorredores, novoObj, viavel);
     }
 
     /** Avalia (sem alterar a solução) o impacto de remover um pedido. */
@@ -164,6 +168,8 @@ public class BuscaLocal {
         if (novoTotal < instancia.lb()) {
             return Movimento.inviavel(TipoMovimento.REMOVER, -1, pedido, solucao.objetivo());
         }
+        // Remover um pedido só pode diminuir ou manter o número de corredores
+        // (redundantes serão removidos). Usar o atual como estimativa conservadora.
         double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
         return new Movimento(TipoMovimento.REMOVER, -1, pedido, deltaUnidades, 0, novoObj, true);
     }
@@ -179,8 +185,36 @@ public class BuscaLocal {
         if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) {
             return Movimento.inviavel(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, solucao.objetivo());
         }
-        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
-        return new Movimento(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, 0, novoObj, true);
+        // Estima delta: pedidoEntra pode exigir corredores novos; pedidoSai pode liberar alguns.
+        int deltaCorredores = estimarDeltaCorredores(solucao, pedidoEntra);
+        int corredoresEstimados = Math.max(1, solucao.quantidadeCorredores() + deltaCorredores);
+        double novoObj = (double) novoTotal / corredoresEstimados;
+        return new Movimento(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, deltaCorredores, novoObj, true);
+    }
+
+    /**
+     * Estima quantos corredores adicionais serão necessários para cobrir
+     * os itens de um pedido que ainda não têm oferta suficiente na solução atual.
+     *
+     * <p>A estimativa é conservadora: retorna 1 se qualquer item do pedido
+     * apresentar déficit de cobertura, e 0 caso todos os itens já estejam cobertos.
+     * Isso evita a subestimação sistemática do denominador no cálculo do objetivo.
+     *
+     * @param solucao solução atual
+     * @param pedido  pedido a avaliar
+     * @return 0 se todos os itens já estão cobertos, 1 caso contrário
+     */
+    private int estimarDeltaCorredores(Solucao solucao, int pedido) {
+        int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
+        for (int pos = 0; pos < quantidadeDeItens; pos++) {
+            int item     = instancia.itemDoPedido(pedido, pos);
+            int demanda  = instancia.quantidadeDoItemDoPedido(pedido, pos);
+            int folga    = Math.max(0, solucao.ofertaPorItem(item) - solucao.demandaPorItem(item));
+            if (demanda > folga) {
+                return 1; // ao menos 1 corredor novo será necessário
+            }
+        }
+        return 0; // todos os itens já cobertos pela folga atual
     }
 
     // -------------------------------------------------------------------------
@@ -302,14 +336,16 @@ public class BuscaLocal {
                             || escolhido.novoObjetivo() >= historico;
 
             if (aceita) {
-                aplicarMovimento(corrente, escolhido);
-                // Atualiza memória tabu
-                switch (escolhido.tipo()) {
-                    case ADICIONAR -> prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
-                    case REMOVER   -> prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
-                    case TROCAR    -> {
-                        prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
-                        prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
+                boolean aplicado = aplicarMovimento(corrente, escolhido);
+                if (aplicado) {
+                    // Atualiza memória tabu
+                    switch (escolhido.tipo()) {
+                        case ADICIONAR -> prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
+                        case REMOVER   -> prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
+                        case TROCAR    -> {
+                            prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
+                            prazoTabuPedido[escolhido.pedidoRemovido()]   = iteracaoAtual + tabuTenure;
+                        }
                     }
                 }
             }
@@ -334,9 +370,9 @@ public class BuscaLocal {
                 Arrays.fill(historicoLAHC, corrente.objetivo());
             }
 
-            // 7. Log periódico
-            if (iteracaoAtual % 1000 == 0) {
-                System.out.println("[BuscaLocal] it=" + iteracaoAtual
+            // 7. Log periódico (controlado pela flag Parametros.LOG_METRICAS)
+            if (Parametros.LOG_METRICAS && iteracaoAtual % Parametros.INTERVALO_LOG_METRICAS == 0) {
+                System.err.println("[BuscaLocal] it=" + iteracaoAtual
                         + " obj=" + corrente.objetivo()
                         + " melhor=" + melhorObjetivoGlobal
                         + " semMelhora=" + iteracoesSemMelhora);
@@ -364,7 +400,9 @@ public class BuscaLocal {
         // Clona estado do melhorGlobal para restaurar em caso de inviabilidade
         Solucao backup = melhorGlobal.copiar();
 
-        // Repõe a solução corrente com uma cópia independente de melhorGlobal
+        // Repõe a solução corrente com uma cópia independente de melhorGlobal.
+        // É necessário sincronizar pedidos E corredores para manter consistência
+        // dos vetores de oferta acumulada antes de chamar completar().
         int n = instancia.numeroDePedidos();
         for (int p = 0; p < n; p++) {
             boolean emCorrente = corrente.pedidoSelecionado(p);
@@ -373,6 +411,17 @@ public class BuscaLocal {
                 corrente.removerPedido(p);
             } else if (!emCorrente && emMelhor) {
                 corrente.adicionarPedido(p);
+            }
+        }
+        // Sincroniza corredores: remove os que não estão no backup e adiciona os que estão
+        int nCorredores = instancia.numeroDeCorredores();
+        for (int c = 0; c < nCorredores; c++) {
+            boolean emCorrente = corrente.corredorVisitado(c);
+            boolean emBackup   = backup.corredorVisitado(c);
+            if (emCorrente && !emBackup) {
+                corrente.removerCorredor(c);
+            } else if (!emCorrente && emBackup) {
+                corrente.adicionarCorredor(c);
             }
         }
         cobertura.completar(corrente);
@@ -426,13 +475,89 @@ public class BuscaLocal {
     private List<Movimento> gerarCandidatos(Solucao solucao) {
         List<Movimento> lista = new ArrayList<>();
         int n = instancia.numeroDePedidos();
+
+        // Separa pedidos selecionados e não selecionados
+        List<Integer> selecionados = new ArrayList<>();
+        List<Integer> naoSelecionados = new ArrayList<>();
         for (int p = 0; p < n; p++) {
-            lista.add(avaliarAdicionar(solucao, p));
-            lista.add(avaliarRemover(solucao, p));
-            for (int q = 0; q < n; q++) {
-                if (p != q) lista.add(avaliarTrocar(solucao, p, q));
+            if (solucao.pedidoSelecionado(p)) {
+                selecionados.add(p);
+            } else {
+                naoSelecionados.add(p);
             }
         }
+
+        // 1. Vizinhança ADICIONAR (somente pedidos não selecionados que cabem no UB)
+        int limiteAdd = Math.min(naoSelecionados.size(), Parametros.MAX_VIZINHOS_ADICIONAR);
+        if (naoSelecionados.size() > limiteAdd) {
+            Collections.shuffle(naoSelecionados, random);
+        }
+        int avaliadosAdd = 0;
+        for (int p : naoSelecionados) {
+            if (avaliadosAdd >= limiteAdd) break;
+            if (solucao.totalUnidades() + instancia.totalPorPedido(p) > instancia.ub()) {
+                continue;
+            }
+            if (estaTabu(p)) {
+                continue; // aspiração é testada em avaliar se necessário, mas tabu já poda
+            }
+            Movimento m = avaliarAdicionar(solucao, p);
+            if (m.viavel()) {
+                lista.add(m);
+                avaliadosAdd++;
+            }
+        }
+
+        // 2. Vizinhança REMOVER (somente pedidos selecionados que não violam LB)
+        int limiteRem = Math.min(selecionados.size(), Parametros.MAX_VIZINHOS_REMOVER);
+        if (selecionados.size() > limiteRem) {
+            Collections.shuffle(selecionados, random);
+        }
+        int avaliadosRem = 0;
+        for (int p : selecionados) {
+            if (avaliadosRem >= limiteRem) break;
+            if (solucao.totalUnidades() - instancia.totalPorPedido(p) < instancia.lb()) {
+                continue;
+            }
+            if (estaTabu(p)) {
+                continue;
+            }
+            Movimento m = avaliarRemover(solucao, p);
+            if (m.viavel()) {
+                lista.add(m);
+                avaliadosRem++;
+            }
+        }
+
+        // 3. Vizinhança TROCAR (amostragem restrita para evitar O(n²))
+        int totalTrocas = 0;
+        int limiteTrocas = Parametros.MAX_VIZINHOS_TROCAR;
+        if (!selecionados.isEmpty() && !naoSelecionados.isEmpty()) {
+            int tentativasPorSelecionado = Math.max(1, limiteTrocas / Math.max(1, selecionados.size()));
+            for (int pSai : selecionados) {
+                if (totalTrocas >= limiteTrocas) break;
+                int pesoSai = instancia.totalPorPedido(pSai);
+
+                for (int t = 0; t < tentativasPorSelecionado && totalTrocas < limiteTrocas; t++) {
+                    int pEntra = naoSelecionados.get(random.nextInt(naoSelecionados.size()));
+                    if (estaTabu(pSai) || estaTabu(pEntra)) {
+                        continue;
+                    }
+                    int pesoEntra = instancia.totalPorPedido(pEntra);
+                    int delta = pesoEntra - pesoSai;
+                    int novoTotal = solucao.totalUnidades() + delta;
+                    if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) {
+                        continue;
+                    }
+                    Movimento m = avaliarTrocar(solucao, pSai, pEntra);
+                    if (m.viavel()) {
+                        lista.add(m);
+                        totalTrocas++;
+                    }
+                }
+            }
+        }
+
         return lista;
     }
 
