@@ -8,14 +8,14 @@ package org.sbpo2025.challenge.core;
  */
 public final class Parametros {
 
-    /** Tempo total disponível por instância, em milissegundos (10 minutos). */
-    public static final long TEMPO_LIMITE_MS = 600_000L;
+    /** Tempo total disponível por instância, em milissegundos (10 minutos por padrão). */
+    public static final long TEMPO_LIMITE_MS = Long.getLong("tempo.limite.ms", 600_000L);
 
     /** Margem reservada para encerrar e escrever a saída, em milissegundos. */
-    public static final long MARGEM_SEGURANCA_MS = 10_000L;
+    public static final long MARGEM_SEGURANCA_MS = Long.getLong("margem.seguranca.ms", 10_000L);
 
     /** Liga ou desliga os logs opcionais de métricas enviados para stderr. */
-    public static final boolean LOG_METRICAS = true;
+    public static final boolean LOG_METRICAS = Boolean.getBoolean("log.metricas");
 
     /** Intervalo de iterações do laço principal entre registros de métricas. */
     public static final int INTERVALO_LOG_METRICAS = 10_000;

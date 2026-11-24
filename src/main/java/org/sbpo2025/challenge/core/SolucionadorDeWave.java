@@ -275,9 +275,25 @@ public class SolucionadorDeWave {
         BuscaLocal busca = new BuscaLocal(instancia);
 
         do {
-            // Construção Aisle-Centric com R-GRASP
-            ConstrutorRGRASP.Estrategia estrategia = construtor.selecionarEstrategia(aleatorio);
-            Solucao solucaoConstruida = construtor.construir(aleatorio, estrategia);
+            Solucao solucaoConstruida = null;
+            ConstrutorRGRASP.Estrategia estrategia = null;
+
+            // Cooperação entre threads (ILS): 60% das vezes reutiliza e perturba a melhor solução global
+            Solucao elite = melhorSolucao();
+            if (elite != null && elite.viavel() && aleatorio.nextDouble() < 0.60) {
+                Solucao perturbada = elite.copiar();
+                busca.perturbar(perturbada, elite);
+                busca.saturarCorredoresAbertos(perturbada);
+                if (perturbada.viavel()) {
+                    solucaoConstruida = perturbada;
+                }
+            }
+
+            if (solucaoConstruida == null) {
+                // Construção Aisle-Centric com R-GRASP para diversificação global
+                estrategia = construtor.selecionarEstrategia(aleatorio);
+                solucaoConstruida = construtor.construir(aleatorio, estrategia);
+            }
 
             if (solucaoConstruida != null && solucaoConstruida.viavel()) {
                 registrarMelhorSolucao(solucaoConstruida);
@@ -293,7 +309,9 @@ public class SolucionadorDeWave {
 
                     if (solucaoMelhorada != null && solucaoMelhorada.viavel()) {
                         registrarMelhorSolucao(solucaoMelhorada);
-                        construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
+                        if (estrategia != null) {
+                            construtor.registrarResultado(estrategia, solucaoMelhorada.objetivo());
+                        }
                     }
                 }
             }

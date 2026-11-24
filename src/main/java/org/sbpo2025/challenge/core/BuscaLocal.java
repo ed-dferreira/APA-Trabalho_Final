@@ -168,10 +168,11 @@ public class BuscaLocal {
         if (novoTotal < instancia.lb()) {
             return Movimento.inviavel(TipoMovimento.REMOVER, -1, pedido, solucao.objetivo());
         }
-        // Remover um pedido só pode diminuir ou manter o número de corredores
-        // (redundantes serão removidos). Usar o atual como estimativa conservadora.
-        double novoObj = (double) novoTotal / Math.max(1, solucao.quantidadeCorredores());
-        return new Movimento(TipoMovimento.REMOVER, -1, pedido, deltaUnidades, 0, novoObj, true);
+        // Estima se a remoção do pedido torna algum corredor visitado redundante
+        int corredoresLiberados = estimarCorredoresRemovidos(solucao, pedido);
+        int novosCorredores = Math.max(1, solucao.quantidadeCorredores() - corredoresLiberados);
+        double novoObj = (double) novoTotal / novosCorredores;
+        return new Movimento(TipoMovimento.REMOVER, -1, pedido, deltaUnidades, -corredoresLiberados, novoObj, true);
     }
 
     /** Avalia (sem alterar a solução) o impacto de trocar dois pedidos. */
@@ -185,11 +186,108 @@ public class BuscaLocal {
         if (novoTotal < instancia.lb() || novoTotal > instancia.ub()) {
             return Movimento.inviavel(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, solucao.objetivo());
         }
-        // Estima delta: pedidoEntra pode exigir corredores novos; pedidoSai pode liberar alguns.
-        int deltaCorredores = estimarDeltaCorredores(solucao, pedidoEntra);
+        // Estima saldo de corredores: corredores necessários pelo entrante menos corredores liberados pelo sainte
+        int deltaCorredoresEntra = estimarDeltaCorredores(solucao, pedidoEntra);
+        int corredoresLiberadosSai = estimarCorredoresRemovidos(solucao, pedidoSai);
+        int deltaCorredores = Math.max(-solucao.quantidadeCorredores() + 1, deltaCorredoresEntra - corredoresLiberadosSai);
         int corredoresEstimados = Math.max(1, solucao.quantidadeCorredores() + deltaCorredores);
         double novoObj = (double) novoTotal / corredoresEstimados;
         return new Movimento(TipoMovimento.TROCAR, pedidoEntra, pedidoSai, deltaUnidades, deltaCorredores, novoObj, true);
+    }
+
+    /**
+     * Estima quantos corredores visitados se tornariam redundantes se o pedido informado
+     * fosse removido da solução.
+     */
+    public int estimarCorredoresRemovidos(Solucao solucao, int pedido) {
+        int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
+        int numCandidatos = 0;
+
+        for (int pos = 0; pos < quantidadeDeItens; pos++) {
+            int item = instancia.itemDoPedido(pedido, pos);
+            int qtdCorredoresComItem = instancia.quantidadeDeCorredoresComItem(item);
+            for (int k = 0; k < qtdCorredoresComItem; k++) {
+                int corredor = instancia.corredorComItem(item, k);
+                if (solucao.corredorVisitado(corredor)) {
+                    boolean jaAdicionado = false;
+                    for (int m = 0; m < numCandidatos; m++) {
+                        if (corredoresRemovidosAuxiliar[m] == corredor) {
+                            jaAdicionado = true;
+                            break;
+                        }
+                    }
+                    if (!jaAdicionado) {
+                        corredoresRemovidosAuxiliar[numCandidatos++] = corredor;
+                    }
+                }
+            }
+        }
+
+        int corredoresLiberados = 0;
+        for (int cIdx = 0; cIdx < numCandidatos; cIdx++) {
+            int corredor = corredoresRemovidosAuxiliar[cIdx];
+            if (podeRemoverCorredorComPedidoRemovido(solucao, corredor, pedido)) {
+                corredoresLiberados++;
+            }
+        }
+        return corredoresLiberados;
+    }
+
+    private boolean podeRemoverCorredorComPedidoRemovido(Solucao solucao, int corredor, int pedidoRemovido) {
+        int qtdItensCorredor = instancia.quantidadeDeItensDoCorredor(corredor);
+        for (int pos = 0; pos < qtdItensCorredor; pos++) {
+            int item = instancia.itemDoCorredor(corredor, pos);
+            int ofertaAposRemoverCorredor = solucao.ofertaPorItem(item) - instancia.quantidadeDoItemDoCorredor(corredor, pos);
+            int demandaAposRemoverPedido = solucao.demandaPorItem(item) - quantidadeDoItemNoPedido(pedidoRemovido, item);
+
+            if (ofertaAposRemoverCorredor < demandaAposRemoverPedido) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private int quantidadeDoItemNoPedido(int pedido, int item) {
+        int qtdItens = instancia.quantidadeDeItensDoPedido(pedido);
+        for (int pos = 0; pos < qtdItens; pos++) {
+            if (instancia.itemDoPedido(pedido, pos) == item) {
+                return instancia.quantidadeDoItemDoPedido(pedido, pos);
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Tenta adicionar pedidos cujo estoque já esteja completamente suprido
+     * pelos corredores atualmente visitados, sem abrir nenhum corredor adicional.
+     */
+    public boolean saturarCorredoresAbertos(Solucao solucao) {
+        validarSolucao(solucao);
+        int espacoRestante = instancia.ub() - solucao.totalUnidades();
+        if (espacoRestante <= 0) {
+            return false;
+        }
+
+        boolean adicionouAlgum = false;
+        int nPedidos = instancia.numeroDePedidos();
+        for (int p = 0; p < nPedidos && solucao.totalUnidades() < instancia.ub(); p++) {
+            if (solucao.pedidoSelecionado(p)) {
+                continue;
+            }
+            int totalPedido = instancia.totalPorPedido(p);
+            if (totalPedido > (instancia.ub() - solucao.totalUnidades())) {
+                continue;
+            }
+            if (estimarDeltaCorredores(solucao, p) == 0) {
+                if (adicionarPedido(solucao, p)) {
+                    adicionouAlgum = true;
+                }
+            }
+        }
+        if (adicionouAlgum) {
+            cobertura.removerRedundantes(solucao);
+        }
+        return adicionouAlgum;
     }
 
     /**
@@ -303,14 +401,13 @@ public class BuscaLocal {
         if (solInicial == null) {
             throw new IllegalArgumentException("Solução inicial nula.");
         }
-        // Inicializa histórico LAHC e contadores
-        Arrays.fill(this.historicoLAHC, solInicial.objetivo());
+        Solucao corrente     = solInicial;
+        saturarCorredoresAbertos(corrente);
+        Solucao melhorGlobal = corrente.copiar();
         this.iteracaoAtual        = 0;
         this.iteracoesSemMelhora  = 0;
-        this.melhorObjetivoGlobal = solInicial.objetivo();
-
-        Solucao corrente     = solInicial;
-        Solucao melhorGlobal = solInicial.copiar();
+        this.melhorObjetivoGlobal = corrente.objetivo();
+        Arrays.fill(this.historicoLAHC, corrente.objetivo());
 
         long fim = System.currentTimeMillis() + tempoLimiteMs;
         while (System.currentTimeMillis() < fim) {
@@ -338,6 +435,7 @@ public class BuscaLocal {
             if (aceita) {
                 boolean aplicado = aplicarMovimento(corrente, escolhido);
                 if (aplicado) {
+                    saturarCorredoresAbertos(corrente);
                     // Atualiza memória tabu
                     switch (escolhido.tipo()) {
                         case ADICIONAR -> prazoTabuPedido[escolhido.pedidoAdicionado()] = iteracaoAtual + tabuTenure;
