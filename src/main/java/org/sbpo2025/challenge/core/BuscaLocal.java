@@ -38,6 +38,7 @@ public class BuscaLocal {
     private final int[] corredoresAdicionadosAuxiliar;
     private final int[] corredoresRemovidosAuxiliar;
     private final int[] prazoTabuPedido;
+    private final int[] frequenciaSelecaoPedido;
     private final double[] historicoLAHC;
     private final Random random;
 
@@ -63,6 +64,7 @@ public class BuscaLocal {
         this.corredoresAdicionadosAuxiliar = new int[instancia.numeroDeCorredores()];
         this.corredoresRemovidosAuxiliar   = new int[instancia.numeroDeCorredores()];
         this.prazoTabuPedido = new int[instancia.numeroDePedidos()];
+        this.frequenciaSelecaoPedido = new int[instancia.numeroDePedidos()];
         this.historicoLAHC   = new double[Parametros.TAMANHO_HISTORICO_LAHC];
         this.random          = new Random(42);
         Arrays.fill(this.historicoLAHC, Double.NEGATIVE_INFINITY);
@@ -82,11 +84,15 @@ public class BuscaLocal {
         if (solucao == null)   throw new IllegalArgumentException("A solução não pode ser nula.");
         if (movimento == null) throw new IllegalArgumentException("O movimento não pode ser nulo.");
         if (!movimento.viavel()) return false;
-        return switch (movimento.tipo()) {
+        boolean aplicado = switch (movimento.tipo()) {
             case ADICIONAR -> adicionarPedido(solucao, movimento.pedidoAdicionado());
             case REMOVER   -> removerPedido(solucao, movimento.pedidoRemovido());
             case TROCAR    -> trocarPedido(solucao, movimento.pedidoRemovido(), movimento.pedidoAdicionado());
         };
+        if (aplicado && movimento.pedidoAdicionado() >= 0) {
+            frequenciaSelecaoPedido[movimento.pedidoAdicionado()]++;
+        }
+        return aplicado;
     }
 
     /** Adiciona um pedido à solução, respeitando UB e cobertura. */
@@ -525,34 +531,52 @@ public class BuscaLocal {
         cobertura.completar(corrente);
         cobertura.removerRedundantes(corrente);
 
-        // Coleta pedidos selecionados e não-selecionados
-        List<Integer> selecionados    = new ArrayList<>();
-        List<Integer> naoSelecionados = new ArrayList<>();
-        for (int p = 0; p < n; p++) {
-            if (corrente.pedidoSelecionado(p)) selecionados.add(p);
-            else                                naoSelecionados.add(p);
-        }
-
-        // Remove pedidos selecionados (respeitando LB)
-        Collections.shuffle(selecionados, random);
-        int qtdRemover = Math.max(1, selecionados.size() / 5);
-        int removidos = 0;
-        for (int p : selecionados) {
-            if (removidos >= qtdRemover) break;
-            if (removerPedido(corrente, p)) {
-                removidos++;
+        // Estratégia A (50% das vezes): Fechamento forçado do corredor menos produtivo
+        if (corrente.quantidadeCorredores() > 1 && random.nextBoolean()) {
+            int piorCorredor = identificarCorredorMenosProdutivo(corrente);
+            if (piorCorredor >= 0) {
+                removerPedidosDependentesDoCorredor(corrente, piorCorredor);
+                if (corrente.corredorVisitado(piorCorredor)) {
+                    corrente.removerCorredor(piorCorredor);
+                }
+                cobertura.completar(corrente);
+                cobertura.removerRedundantes(corrente);
+                saturarCorredoresAbertos(corrente);
             }
         }
 
-        // Tenta adicionar pedidos externos em ordem aleatória
-        Collections.shuffle(naoSelecionados, random);
-        for (int p : naoSelecionados) {
-            adicionarPedido(corrente, p);
-        }
+        // Estratégia B: Se ainda não atingiu viabilidade ou na outra metade das vezes, perturbação por amostragem
+        if (!corrente.viavel() || random.nextBoolean()) {
+            // Coleta pedidos selecionados e não-selecionados
+            List<Integer> selecionados    = new ArrayList<>();
+            List<Integer> naoSelecionados = new ArrayList<>();
+            for (int p = 0; p < n; p++) {
+                if (corrente.pedidoSelecionado(p)) selecionados.add(p);
+                else                                naoSelecionados.add(p);
+            }
 
-        // Garante cobertura mínima após perturbação
-        cobertura.completar(corrente);
-        cobertura.removerRedundantes(corrente);
+            // Remove pedidos selecionados (respeitando LB)
+            Collections.shuffle(selecionados, random);
+            int qtdRemover = Math.max(1, selecionados.size() / 5);
+            int removidos = 0;
+            for (int p : selecionados) {
+                if (removidos >= qtdRemover) break;
+                if (removerPedido(corrente, p)) {
+                    removidos++;
+                }
+            }
+
+            // Tenta adicionar pedidos externos em ordem aleatória
+            Collections.shuffle(naoSelecionados, random);
+            for (int p : naoSelecionados) {
+                adicionarPedido(corrente, p);
+            }
+
+            // Garante cobertura mínima após perturbação
+            cobertura.completar(corrente);
+            cobertura.removerRedundantes(corrente);
+            saturarCorredoresAbertos(corrente);
+        }
 
         // Se por alguma razão a solução resultante não for viável, restaura o backup viável
         if (!corrente.viavel()) {
@@ -659,16 +683,69 @@ public class BuscaLocal {
         return lista;
     }
 
-    /** Seleciona o candidato viável com maior objetivo. */
+    /** Seleciona o candidato viável com maior objetivo (com penalidade leve de frequência se em estagnação). */
     private Movimento selecionarCandidato(List<Movimento> candidatos) {
         Movimento melhor = null;
+        double melhorPontuacao = Double.NEGATIVE_INFINITY;
+        boolean aplicarPenalidade = iteracoesSemMelhora > (Parametros.ITERACOES_SEM_MELHORA / 2);
+
         for (Movimento m : candidatos) {
             if (!m.viavel()) continue;
-            if (melhor == null || m.novoObjetivo() > melhor.novoObjetivo()) {
+            double score = m.novoObjetivo();
+            if (aplicarPenalidade && m.pedidoAdicionado() >= 0) {
+                int freq = frequenciaSelecaoPedido[m.pedidoAdicionado()];
+                if (freq > 0) {
+                    score -= 0.005 * Math.log1p(freq);
+                }
+            }
+            if (melhor == null || score > melhorPontuacao) {
                 melhor = m;
+                melhorPontuacao = score;
             }
         }
         return melhor;
+    }
+
+    private int identificarCorredorMenosProdutivo(Solucao solucao) {
+        int nCorredores = instancia.numeroDeCorredores();
+        int piorCorredor = -1;
+        int menorEstoqueUtil = Integer.MAX_VALUE;
+
+        for (int c = 0; c < nCorredores; c++) {
+            if (!solucao.corredorVisitado(c)) continue;
+            int estoqueUtil = 0;
+            int qtdItens = instancia.quantidadeDeItensDoCorredor(c);
+            for (int pos = 0; pos < qtdItens; pos++) {
+                int item = instancia.itemDoCorredor(c, pos);
+                int qtd = instancia.quantidadeDoItemDoCorredor(c, pos);
+                estoqueUtil += Math.min(qtd, solucao.demandaPorItem(item));
+            }
+            if (estoqueUtil < menorEstoqueUtil) {
+                menorEstoqueUtil = estoqueUtil;
+                piorCorredor = c;
+            }
+        }
+        return piorCorredor;
+    }
+
+    private void removerPedidosDependentesDoCorredor(Solucao solucao, int corredor) {
+        int qtdItens = instancia.quantidadeDeItensDoCorredor(corredor);
+        for (int pos = 0; pos < qtdItens; pos++) {
+            int item = instancia.itemDoCorredor(corredor, pos);
+            int ofertaSemCorredor = solucao.ofertaPorItem(item) - instancia.quantidadeDoItemDoCorredor(corredor, pos);
+            if (ofertaSemCorredor < solucao.demandaPorItem(item)) {
+                for (int p = 0; p < instancia.numeroDePedidos(); p++) {
+                    if (!solucao.pedidoSelecionado(p)) continue;
+                    if (solucao.totalUnidades() - instancia.totalPorPedido(p) < instancia.lb()) continue;
+                    if (quantidadeDoItemNoPedido(p, item) > 0) {
+                        solucao.removerPedido(p);
+                        if (ofertaSemCorredor >= solucao.demandaPorItem(item)) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private void validarSolucao(Solucao solucao) {

@@ -149,9 +149,11 @@ public class SolucionadorDeWave {
         long tempoDecorrido = (cronometro != null && cronometro.isStarted())
                 ? cronometro.getTime(TimeUnit.MILLISECONDS)
                 : 0L;
+        long tempoLimite = Long.getLong("tempo.limite.ms", Parametros.TEMPO_LIMITE_MS);
+        long margemSeguranca = Long.getLong("margem.seguranca.ms", Parametros.MARGEM_SEGURANCA_MS);
         long tempoDisponivel = Math.max(
                 0L,
-                (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS) - tempoDecorrido);
+                (tempoLimite - margemSeguranca) - tempoDecorrido);
         return resolver(cronometro, tempoDisponivel);
     }
 

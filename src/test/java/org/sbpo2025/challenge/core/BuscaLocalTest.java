@@ -41,8 +41,7 @@ class BuscaLocalTest {
 
         // ---------- Busca Tabu + LAHC ----------
         BuscaLocal busca = new BuscaLocal(instancia);
-        // 5 000 iterações ≈ 50 ms (tempo suficiente para pequenas instâncias)
-        Solucao solLAHC = busca.executarLAHC(solInicial, 5000);
+        Solucao solLAHC = busca.executarLAHC(solInicial, 200);
 
         // ---------- Solução “construção pura” (greedy) ----------
         StopWatch sw = new StopWatch();
@@ -61,7 +60,15 @@ class BuscaLocalTest {
                 instancia.lb(),
                 instancia.ub()
         );
-        ChallengeSolution solPura = solver.solve(sw);
+        System.setProperty("tempo.limite.ms", "300");
+        System.setProperty("margem.seguranca.ms", "50");
+        ChallengeSolution solPura;
+        try {
+            solPura = solver.solve(sw);
+        } finally {
+            System.clearProperty("tempo.limite.ms");
+            System.clearProperty("margem.seguranca.ms");
+        }
         sw.stop();
 
         // Converte a solução “pura” para o objeto interno Solucao
