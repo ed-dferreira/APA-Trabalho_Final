@@ -54,20 +54,23 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
    - Pontuação dinâmica dos pedidos combinando ganho de unidades com a necessidade de inserção de novos corredores.
    - Adaptação reativa de pesos com base no histórico recente de qualidade das soluções geradas.
 
-3. **Cobertura Dinâmica de Corredores (`CoberturaDeCorredores.java`):**
+3. **Cobertura Dinâmica e Poda de Corredores (`CoberturaDeCorredores.java`):**
    - Cobertura incremental sob demanda: inclusão dos corredores com maior estoque útil para sanar déficits de itens.
-   - Remoção gulosa de corredores redundantes após ajustes na wave.
+   - Remoção de corredores redundantes após ajustes na wave.
+   - **Poda Atômica de Corredores Ineficientes (`podarCorredoresIneficientes`):** Operador de ordem superior que elimina conjuntamente um corredor e os pedidos dependentes dele sempre que a remoção elevar estritamente a produtividade ($U / |A|$) mantendo a viabilidade.
 
 4. **Busca Local com Busca Tabu e LAHC (`BuscaLocal.java`):**
-   - Exploração de vizinhança orientada aos pedidos (adição, remoção e troca 1-a-1) com avaliação incremental de custos.
+   - Exploração de vizinhança orientada aos pedidos (adição, remoção, troca 1-a-1 e troca 2-por-1) com avaliação incremental de custos.
+   - Saturação de pedidos em corredores já abertos e podas atômicas pré/pós busca.
    - Lista Tabu para evitar retorno a configurações recém-desfeitas (com critério de aspiração por melhoria global).
    - *Late Acceptance Hill Climbing* (LAHC) com fila circular de aceitação para escape de ótimos locais.
    - Mecanismos de perturbação e *kick* (ILS) com penalização de frequência e fechamento forçado de corredores.
 
 5. **Paralelismo Multi-Thread e Controle de Tempo (`SolucionadorDeWave.java`):**
-   - Exploração simultânea por múltiplos workers independentes com sementes e geradores próprios (`ThreadLocalRandom` / `SplittableRandom`).
+   - **Thread Mestra com Aquecimento Determinístico:** A Thread 0 executa inicialmente todas as estratégias construtivas sem aleatoriedade, garantindo um baseline imediato de alta qualidade antes das buscas estocásticas.
+   - Exploração simultânea por múltiplos workers independentes com geradores próprios (`SplittableRandom`).
    - Compartilhamento thread-safe da melhor solução global encontrada.
-   - Verificação rigorosa do tempo limite da instância (600 segundos) com margem de segurança para persistência da resposta.
+   - Verificação rigorosa do tempo limite da instância com margem de segurança para persistência da resposta.
 
 ---
 
@@ -87,6 +90,7 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
 |-- best_solutions/            # Melhores solucoes conhecidas da competicao SBPO
 |   `-- best_objectives.csv    # Valores de referencia para comparacao de gap
 |-- docs/                      # Documentacao tecnica do projeto
+|   |-- relatorio_resultados.md # Relatorio consolidado dos melhores objetivos nos Datasets A, B e X
 |   |-- contrato_problema.md   # Especificacao formal do problema e restricoes
 |   |-- ambiente_build.md      # Registro do ambiente de execucao e compilacao
 |   |-- referencia_desempenho.md # Analise dos datasets e objetivos de referencia
@@ -135,9 +139,14 @@ Para rodar a suíte completa de testes unitários:
 
 ### 3. Executando uma Instância Individualmente
 
-Para executar a solução para uma instância específica:
+Para executar a solução para uma instância específica (tempo padrão de 600 segundos):
 ```bash
 java -jar target/ChallengeSBPO2025-1.0.jar datasets/a/instance_0001.txt saida.txt
+```
+
+Para executar testes rápidos com orçamentos de tempo reduzidos (ex.: 30 segundos com 1 segundo de margem de segurança):
+```bash
+java -Dtempo.limite.ms=31000 -Dmargem.seguranca.ms=1000 -jar target/ChallengeSBPO2025-1.0.jar datasets/a/instance_0001.txt saida.txt
 ```
 
 ### 4. Validando a Solução com o Checker Oficial
@@ -163,6 +172,7 @@ python3 run_challenge.py . datasets/a output/a
 
 ## Documentação Complementar
 
+- [Relatório Consolidado de Resultados](docs/relatorio_resultados.md): Avaliação empírica detalhada dos melhores objetivos obtidos nos Datasets A, B e X sob orçamentos de tempo reduzidos (10s a 50s).
 - [Contrato do Problema](docs/contrato_problema.md): Definição de entradas, saídas, função objetivo e restrições detalhadas.
 - [Ambiente de Build e Execução](docs/ambiente_build.md): Especificações das versões de ferramentas, hardware e comandos validados.
 - [Referência de Desempenho](docs/referencia_desempenho.md): Análise dos datasets A, B e X com os melhores valores conhecidos.

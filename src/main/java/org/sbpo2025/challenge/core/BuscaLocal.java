@@ -408,7 +408,9 @@ public class BuscaLocal {
             throw new IllegalArgumentException("Solução inicial nula.");
         }
         Solucao corrente     = solInicial;
+        cobertura.podarCorredoresIneficientes(corrente);
         saturarCorredoresAbertos(corrente);
+        cobertura.podarCorredoresIneficientes(corrente);
         Solucao melhorGlobal = corrente.copiar();
         this.iteracaoAtual        = 0;
         this.iteracoesSemMelhora  = 0;
@@ -483,6 +485,9 @@ public class BuscaLocal {
             }
             iteracaoAtual++;
         }
+        cobertura.podarCorredoresIneficientes(melhorGlobal);
+        saturarCorredoresAbertos(melhorGlobal);
+        cobertura.podarCorredoresIneficientes(melhorGlobal);
         return melhorGlobal;
     }
 

@@ -38,6 +38,7 @@ public class SolucionadorDeWave {
     private final int nItems;
     private final int waveSizeLB;
     private final int waveSizeUB;
+    private final CoberturaDeCorredores coberturaGlobal = new CoberturaDeCorredores();
     private Solucao melhorSolucao;
 
     /**
@@ -123,6 +124,7 @@ public class SolucionadorDeWave {
         if (solucao == null || !solucao.viavel()) {
             return;
         }
+        coberturaGlobal.podarCorredoresIneficientes(solucao);
         if (this.melhorSolucao == null || solucao.objetivo() > this.melhorSolucao.objetivo()) {
             this.melhorSolucao = solucao.copiar();
         }
@@ -220,14 +222,15 @@ public class SolucionadorDeWave {
 
         // 3. Execução das iterações R-GRASP + Busca Local (sequencial ou paralela)
         if (numThreads <= 1) {
-            executarWorker(instancia, aleatorioBase, relogio, deadlineMs);
+            executarWorker(instancia, aleatorioBase, relogio, deadlineMs, true);
         } else {
             ExecutorService executor = Executors.newFixedThreadPool(numThreads);
             List<Future<?>> tarefas = new ArrayList<>(numThreads);
             for (int t = 0; t < numThreads; t++) {
+                final int threadId = t;
                 SplittableRandom workerRandom = aleatorioBase.split();
                 tarefas.add(executor.submit(() -> {
-                    executarWorker(instancia, workerRandom, relogio, deadlineMs);
+                    executarWorker(instancia, workerRandom, relogio, deadlineMs, threadId == 0);
                 }));
             }
             executor.shutdown();
@@ -271,10 +274,28 @@ public class SolucionadorDeWave {
             Instancia instancia,
             SplittableRandom aleatorio,
             StopWatch relogio,
-            long deadlineMs) {
+            long deadlineMs,
+            boolean isMestra) {
         CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
         ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
         BuscaLocal busca = new BuscaLocal(instancia);
+
+        if (isMestra) {
+            for (ConstrutorRGRASP.Estrategia est : ConstrutorRGRASP.Estrategia.values()) {
+                if (relogio.getTime(TimeUnit.MILLISECONDS) >= deadlineMs) break;
+                Solucao det = construtor.construir(null, est);
+                if (det != null && det.viavel()) {
+                    cobertura.podarCorredoresIneficientes(det);
+                    registrarMelhorSolucao(det);
+                    long restante = Math.max(10L, deadlineMs - relogio.getTime(TimeUnit.MILLISECONDS));
+                    Solucao ref = busca.executarLAHC(det, Math.min(restante, 500L));
+                    if (ref != null && ref.viavel()) {
+                        cobertura.podarCorredoresIneficientes(ref);
+                        registrarMelhorSolucao(ref);
+                    }
+                }
+            }
+        }
 
         do {
             Solucao solucaoConstruida = null;

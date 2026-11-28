@@ -196,4 +196,103 @@ public class CoberturaDeCorredores {
         }
         return pontuacao;
     }
+
+    /**
+     * Tenta podar corredores visitados cuja remoção, acompanhada da eliminação dos
+     * pedidos que dependem exclusivamente deles, aumenta estritamente a produtividade
+     * (objetivo) mantendo a solução viável (respeitando LB e sem déficit de itens).
+     *
+     * @param solucao solução a ser otimizada
+     * @return true se pelo menos um corredor foi podado com melhora do objetivo
+     */
+    public boolean podarCorredoresIneficientes(Solucao solucao) {
+        if (solucao == null || !solucao.viavel() || solucao.quantidadeCorredores() <= 1) {
+            return false;
+        }
+
+        Instancia instancia = solucao.instancia();
+        boolean melhorouGlobal = false;
+        boolean melhorouIteracao;
+
+        do {
+            melhorouIteracao = false;
+            double objetivoAtual = solucao.objetivo();
+            int nCorredores = instancia.numeroDeCorredores();
+
+            for (int c = 0; c < nCorredores; c++) {
+                if (!solucao.corredorVisitado(c)) {
+                    continue;
+                }
+
+                Solucao tentativa = solucao.copiar();
+                tentativa.removerCorredor(c);
+
+                int qtdItensC = instancia.quantidadeDeItensDoCorredor(c);
+                boolean erro = false;
+
+                while (true) {
+                    int itemComDeficit = -1;
+                    for (int pos = 0; pos < qtdItensC; pos++) {
+                        int item = instancia.itemDoCorredor(c, pos);
+                        if (tentativa.demandaPorItem(item) > tentativa.ofertaPorItem(item)) {
+                            itemComDeficit = item;
+                            break;
+                        }
+                    }
+                    if (itemComDeficit == -1) {
+                        break;
+                    }
+
+                    int melhorPedidoRemover = -1;
+                    int menorPeso = Integer.MAX_VALUE;
+                    for (int p = 0; p < instancia.numeroDePedidos(); p++) {
+                        if (tentativa.pedidoSelecionado(p) && quantidadeDoItemNoPedido(instancia, p, itemComDeficit) > 0) {
+                            int peso = instancia.totalPorPedido(p);
+                            if (peso < menorPeso) {
+                                menorPeso = peso;
+                                melhorPedidoRemover = p;
+                            }
+                        }
+                    }
+
+                    if (melhorPedidoRemover < 0) {
+                        erro = true;
+                        break;
+                    }
+
+                    tentativa.removerPedido(melhorPedidoRemover);
+                    if (tentativa.totalUnidades() < instancia.lb()) {
+                        erro = true;
+                        break;
+                    }
+                }
+
+                if (!erro && tentativa.viavel() && tentativa.objetivo() > objetivoAtual) {
+                    for (int p = 0; p < instancia.numeroDePedidos(); p++) {
+                        if (solucao.pedidoSelecionado(p) && !tentativa.pedidoSelecionado(p)) {
+                            solucao.removerPedido(p);
+                        }
+                    }
+                    solucao.removerCorredor(c);
+                    removerRedundantes(solucao);
+
+                    melhorouIteracao = true;
+                    melhorouGlobal = true;
+                    break;
+                }
+            }
+        } while (melhorouIteracao);
+
+        return melhorouGlobal;
+    }
+
+    private int quantidadeDoItemNoPedido(Instancia instancia, int pedido, int item) {
+        int qtdItens = instancia.quantidadeDeItensDoPedido(pedido);
+        for (int pos = 0; pos < qtdItens; pos++) {
+            if (instancia.itemDoPedido(pedido, pos) == item) {
+                return instancia.quantidadeDoItemDoPedido(pedido, pos);
+            }
+        }
+        return 0;
+    }
 }
