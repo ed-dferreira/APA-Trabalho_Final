@@ -263,9 +263,6 @@ public class ConstrutorRGRASP {
             SplittableRandom aleatorio,
             Estrategia estrategia,
             BooleanSupplier tempoDisponivel) {
-        if (aleatorio == null) {
-            throw new IllegalArgumentException("O gerador aleatório não pode ser nulo.");
-        }
         if (tempoDisponivel == null) {
             throw new IllegalArgumentException("O verificador de tempo não pode ser nulo.");
         }
@@ -285,7 +282,7 @@ public class ConstrutorRGRASP {
                 break;
             }
 
-            int posicao = aleatorio.nextInt(rcl.size());
+            int posicao = (aleatorio == null) ? 0 : aleatorio.nextInt(rcl.size());
             int pedido = rcl.get(posicao);
 
             Solucao tentativa = solucao.copiar();
@@ -299,14 +296,21 @@ public class ConstrutorRGRASP {
             }
         }
 
-        // Fase 2: continuar agregando pedidos enquanto melhorar o objetivo sem estourar UB
+        // Limpeza intermediária e poda de corredores ineficientes após atingir LB
+        cobertura.removerRedundantes(solucao);
+        cobertura.podarCorredoresIneficientes(solucao);
+        if (solucao.viavel()) {
+            melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
+        }
+
+        // Fase 2: continuar agregando pedidos se melhorar estritamente o objetivo sem estourar UB
         while (tempoDisponivel.getAsBoolean() && solucao.viavel() && solucao.totalUnidades() < instancia.ub()) {
             List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia, tempoDisponivel);
             if (rcl.isEmpty()) {
                 break;
             }
 
-            int posicao = aleatorio.nextInt(rcl.size());
+            int posicao = (aleatorio == null) ? 0 : aleatorio.nextInt(rcl.size());
             int pedido = rcl.get(posicao);
 
             Solucao tentativa = solucao.copiar();
@@ -314,7 +318,8 @@ public class ConstrutorRGRASP {
 
             if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
                 cobertura.removerRedundantes(tentativa);
-                if (tentativa.objetivo() >= solucao.objetivo()) {
+                cobertura.podarCorredoresIneficientes(tentativa);
+                if (tentativa.objetivo() > solucao.objetivo()) {
                     solucao = tentativa;
                     melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
                 } else {
@@ -346,8 +351,9 @@ public class ConstrutorRGRASP {
             podarParaRespeitarUB(solucao);
         }
 
-        // Limpeza final de corredores que se tornaram redundantes
+        // Limpeza final de corredores que se tornaram redundantes ou ineficientes
         cobertura.removerRedundantes(solucao);
+        cobertura.podarCorredoresIneficientes(solucao);
 
         // Registra o desempenho para o mecanismo reativo do R-GRASP
         registrarResultado(estrategia, solucao.objetivo());
