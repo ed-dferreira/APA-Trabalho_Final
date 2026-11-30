@@ -168,6 +168,43 @@ Para executar o benchmark oficial em um conjunto de instâncias:
 python3 run_challenge.py . datasets/a output/a
 ```
 
+### 6. Experimentos com Coleta de Métricas (`run_all_scenarios.py`)
+
+O script `run_all_scenarios.py` automatiza a matriz de experimentos
+(dataset × orçamento de tempo × repetições), mede o tempo de parede, valida
+cada solução (usa o `checker.py` oficial quando `numpy` está disponível e um
+validador interno equivalente caso contrário) e compara o objetivo com
+`best_solutions/best_objectives.csv`.
+
+```bash
+# Validação rápida (2 instâncias do dataset A, 10 s)
+python3 run_all_scenarios.py --datasets a --tempos 10 --limite-instancia 2
+
+# Matriz reduzida em todos os datasets (10 s, 30 s e 50 s), 3 repetições
+python3 run_all_scenarios.py --tempos 10 30 50 --repeticoes 3
+
+# Cenário oficial de 600 s (máximo permitido), retomando execuções já registradas
+python3 run_all_scenarios.py --tempo 600 --repeticoes 1 --retomar
+
+# Apenas regenerar o relatório a partir do CSV
+python3 run_all_scenarios.py --somente-relatorio
+```
+
+Os artefatos são gravados em `docs/resultados/`:
+
+- `experimentos.csv` — uma linha por execução (objetivo, referência, acurácia, gap, tempo, viabilidade);
+- `resumo_por_cenario.csv` — agregados por cenário e dataset;
+- `relatorio_experimentos.md` — relatório em Markdown com detalhamento por instância;
+- `solucoes/` e `logs/` — arquivos de solução e logs de cada execução;
+- `configuracao.json` — parâmetros e ambiente usados na rodada.
+
+> **Acurácia** = `100 × objetivo / referência oficial`. Repetições são
+> recomendadas porque o solver é estocástico.
+>
+> O orçamento máximo é **600 s** e cada execução é envolvida por
+> `timeout 605s`, como no `run_challenge.py`. Por padrão a compilação roda
+> `mvn clean package` com os testes; use `--pular-testes` para omiti-los.
+
 ---
 
 ## Documentação Complementar

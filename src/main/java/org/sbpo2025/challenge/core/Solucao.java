@@ -19,6 +19,12 @@ public final class Solucao {
     private final int[] ofertaPorItem;
     private int totalUnidades;
     private int quantidadeCorredores;
+    /**
+     * Soma, sobre todos os itens, de {@code max(0, demanda - oferta)}. Mantida
+     * de forma incremental para que consultas de déficit e viabilidade sejam
+     * O(1) mesmo em instâncias com dezenas de milhares de itens.
+     */
+    private int deficitTotal;
 
     /**
      * Cria uma solução vazia para a instância informada.
@@ -37,6 +43,7 @@ public final class Solucao {
         this.ofertaPorItem = new int[instancia.nItens()];
         this.totalUnidades = 0;
         this.quantidadeCorredores = 0;
+        this.deficitTotal = 0;
     }
 
     private Solucao(
@@ -46,7 +53,8 @@ public final class Solucao {
             int[] demandaPorItem,
             int[] ofertaPorItem,
             int totalUnidades,
-            int quantidadeCorredores) {
+            int quantidadeCorredores,
+            int deficitTotal) {
         this.instancia = instancia;
         this.pedidosSelecionados = pedidosSelecionados;
         this.corredoresVisitados = corredoresVisitados;
@@ -54,6 +62,7 @@ public final class Solucao {
         this.ofertaPorItem = ofertaPorItem;
         this.totalUnidades = totalUnidades;
         this.quantidadeCorredores = quantidadeCorredores;
+        this.deficitTotal = deficitTotal;
     }
 
     /**
@@ -72,7 +81,8 @@ public final class Solucao {
                 demandaPorItem.clone(),
                 ofertaPorItem.clone(),
                 totalUnidades,
-                quantidadeCorredores);
+                quantidadeCorredores,
+                deficitTotal);
     }
 
     /** Instância associada a esta solução. */
@@ -160,12 +170,32 @@ public final class Solucao {
         if (totalUnidades < instancia.lb() || totalUnidades > instancia.ub()) {
             return false;
         }
-        for (int item = 0; item < demandaPorItem.length; item++) {
-            if (demandaPorItem[item] > ofertaPorItem[item]) {
-                return false;
-            }
-        }
-        return true;
+        return deficitTotal == 0;
+    }
+
+    /**
+     * Soma atual dos déficits de todos os itens ({@code max(0, demanda - oferta)}).
+     *
+     * @return total de unidades demandadas sem oferta correspondente
+     */
+    public int deficitTotal() {
+        return deficitTotal;
+    }
+
+    /** Indica se algum item está com demanda maior que a oferta acumulada. */
+    public boolean temDeficit() {
+        return deficitTotal > 0;
+    }
+
+    /**
+     * Atualiza demanda e oferta de um item e recompõe o déficit total.
+     */
+    private void atualizarItem(int item, int deltaDemanda, int deltaOferta) {
+        int antes = Math.max(0, demandaPorItem[item] - ofertaPorItem[item]);
+        demandaPorItem[item] += deltaDemanda;
+        ofertaPorItem[item] += deltaOferta;
+        int depois = Math.max(0, demandaPorItem[item] - ofertaPorItem[item]);
+        deficitTotal += depois - antes;
     }
 
     /**
@@ -187,7 +217,7 @@ public final class Solucao {
         for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
             int item = instancia.itemDoPedido(pedido, posicao);
             int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
-            demandaPorItem[item] += quantidade;
+            atualizarItem(item, quantidade, 0);
             totalUnidades += quantidade;
         }
     }
@@ -223,7 +253,7 @@ public final class Solucao {
         for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
             int item = instancia.itemDoPedido(pedido, posicao);
             int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
-            demandaPorItem[item] -= quantidade;
+            atualizarItem(item, -quantidade, 0);
             totalUnidades -= quantidade;
         }
     }
@@ -245,7 +275,7 @@ public final class Solucao {
         for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
             int item = instancia.itemDoCorredor(corredor, posicao);
             int quantidade = instancia.quantidadeDoItemDoCorredor(corredor, posicao);
-            ofertaPorItem[item] += quantidade;
+            atualizarItem(item, 0, quantidade);
         }
     }
 
@@ -266,7 +296,7 @@ public final class Solucao {
         for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
             int item = instancia.itemDoCorredor(corredor, posicao);
             int quantidade = instancia.quantidadeDoItemDoCorredor(corredor, posicao);
-            ofertaPorItem[item] -= quantidade;
+            atualizarItem(item, 0, -quantidade);
         }
     }
 

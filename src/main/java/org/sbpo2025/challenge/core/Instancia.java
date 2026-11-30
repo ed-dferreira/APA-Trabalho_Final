@@ -39,6 +39,9 @@ public final class Instancia {
     private final int[] corredoresPorItem;
     private final int[] quantidadesDosCorredoresPorItem;
 
+    /** Demanda total de cada item somando todos os pedidos do backlog. */
+    private final long[] demandaTotalPorItem;
+
     private Instancia(
             int nItens,
             int lb,
@@ -55,7 +58,8 @@ public final class Instancia {
             int[] totalPorCorredor,
             int[] inicioDosCorredoresPorItem,
             int[] corredoresPorItem,
-            int[] quantidadesDosCorredoresPorItem) {
+            int[] quantidadesDosCorredoresPorItem,
+            long[] demandaTotalPorItem) {
         this.nItens = nItens;
         this.lb = lb;
         this.ub = ub;
@@ -72,6 +76,7 @@ public final class Instancia {
         this.inicioDosCorredoresPorItem = inicioDosCorredoresPorItem;
         this.corredoresPorItem = corredoresPorItem;
         this.quantidadesDosCorredoresPorItem = quantidadesDosCorredoresPorItem;
+        this.demandaTotalPorItem = demandaTotalPorItem;
     }
 
     /**
@@ -138,6 +143,12 @@ public final class Instancia {
                 itensPorCorredor,
                 quantidadesPorCorredor);
 
+        long[] demandaTotalPorItem = calcularDemandaTotalPorItem(
+                nItems,
+                inicioDosItensPorPedido,
+                itensPorPedido,
+                quantidadesPorPedido);
+
         return new Instancia(
                 nItems,
                 lb,
@@ -154,7 +165,8 @@ public final class Instancia {
                 totalPorCorredor,
                 indicePorItem.inicio(),
                 indicePorItem.corredores(),
-                indicePorItem.quantidades());
+                indicePorItem.quantidades(),
+                demandaTotalPorItem);
     }
 
     /** Número de itens do universo da instância. */
@@ -270,6 +282,12 @@ public final class Instancia {
         return quantidadesDosCorredoresPorItem[inicioDosCorredoresPorItem[item] + posicao];
     }
 
+    /** Demanda total de um item, somando todos os pedidos do backlog. */
+    public long demandaTotalPorItem(int item) {
+        validarItem(item);
+        return demandaTotalPorItem[item];
+    }
+
     private static void validarCabecalho(
             List<Map<Integer, Integer>> orders,
             List<Map<Integer, Integer>> aisles,
@@ -357,6 +375,23 @@ public final class Instancia {
                     "O " + tipoDeLinha + " " + indice + " possui quantidade negativa para o item "
                             + item + ": " + quantidade + ".");
         }
+    }
+
+    private static long[] calcularDemandaTotalPorItem(
+            int nItens,
+            int[] inicioDosItensPorPedido,
+            int[] itensPorPedido,
+            int[] quantidadesPorPedido) {
+        long[] demanda = new long[nItens];
+        int numeroDePedidos = inicioDosItensPorPedido.length - 1;
+        for (int pedido = 0; pedido < numeroDePedidos; pedido++) {
+            for (int posicao = inicioDosItensPorPedido[pedido];
+                    posicao < inicioDosItensPorPedido[pedido + 1];
+                    posicao++) {
+                demanda[itensPorPedido[posicao]] += quantidadesPorPedido[posicao];
+            }
+        }
+        return demanda;
     }
 
     private static IndicePorItem criarIndicePorItem(

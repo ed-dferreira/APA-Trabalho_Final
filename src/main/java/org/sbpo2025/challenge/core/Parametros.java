@@ -54,6 +54,44 @@ public final class Parametros {
     /** Tempo máximo dedicado à busca local por iteração do R-GRASP, em milissegundos. */
     public static final long TEMPO_BUSCA_LOCAL_POR_ITERACAO_MS = 2_000L;
 
+    /**
+     * Fatia inicial de tempo dedicada a uma única construção R-GRASP, em
+     * milissegundos. A fatia cresce quando a construção termina sem solução
+     * viável, garantindo que instâncias muito grandes (milhares de pedidos)
+     * eventualmente recebam tempo suficiente para fechar o LB.
+     */
+    public static final long TEMPO_MAX_CONSTRUCAO_MS = 60_000L;
+
+    /** Fator de crescimento da fatia de construção quando não há solução viável. */
+    public static final double FATOR_CRESCIMENTO_FATIA_CONSTRUCAO = 2.0;
+
+    /**
+     * Fração do orçamento restante usada como fatia inicial de uma construção.
+     * Evita que uma única construção consuma todo o orçamento em instâncias
+     * grandes.
+     */
+    public static final double FRACAO_ORCAMENTO_POR_CONSTRUCAO = 0.10;
+
+    /**
+     * Número máximo de pedidos avaliados por passo na montagem da RCL. Em
+     * instâncias com dezenas de milhares de pedidos, varrer e ordenar todos os
+     * candidatos a cada pedido adicionado tornava a construção inviável.
+     */
+    public static final int MAX_CANDIDATOS_AVALIADOS_POR_PASSO = 3_000;
+
+    /**
+     * A partir deste número de pedidos a instância é tratada como "grande":
+     * usa seleção de corredores orientada a potencial e prioriza pedidos já
+     * cobertos pelos corredores abertos.
+     */
+    public static final int LIMIAR_INSTANCIA_GRANDE = 5_000;
+
+    /**
+     * Peso do potencial residual de um corredor na pontuação de seleção.
+     * Somado ao ganho imediato de déficit (em unidades).
+     */
+    public static final double PESO_POTENCIAL_CORREDOR = 1.0;
+
     private Parametros() {
     }
 }

@@ -24,6 +24,13 @@ public class ConstrutorRGRASP {
     private static final int CUSTO_INVIAVEL = Integer.MAX_VALUE;
     private static final double PISO_MINIMO = 0.05;
 
+    /**
+     * Bônus aplicado a pedidos já cobertos pelos corredores abertos em
+     * instâncias grandes. Domina a pontuação normal, garantindo que a
+     * construção satura os corredores antes de abrir novos.
+     */
+    private static final double BONUS_PEDIDO_JA_COBERTO = 1_000_000.0;
+
     /** Estratégias de ponderação usadas pelo R-GRASP para pontuar pedidos. */
     public enum Estrategia {
         GANHO_DE_UNIDADES("Mais unidades", 2.0, 0.5, 0.5),
@@ -68,6 +75,13 @@ public class ConstrutorRGRASP {
     private final double[] somaQualidades;
     private final int[] contagemUso;
     private int totalExecucoes;
+
+    /**
+     * Contador de passos de construção usado para rotacionar a janela de
+     * pedidos avaliados quando a instância é grande. Garante que todos os
+     * pedidos sejam considerados ao longo de várias chamadas.
+     */
+    private long passoDeConstrucao;
 
     /**
      * Cria o construtor para uma instância com cobertura e semente padrão.
@@ -277,6 +291,15 @@ public class ConstrutorRGRASP {
         // Fase 1: garantir o fechamento de LB (e evitar solução vazia se LB == 0)
         while (tempoDisponivel.getAsBoolean()
                 && (solucao.totalUnidades() < instancia.lb() || solucao.vazia())) {
+            if (instanciaGrande()) {
+                saturarPedidosCobertos(solucao, tempoDisponivel);
+                if (solucao.viavel()) {
+                    melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
+                }
+                if (solucao.totalUnidades() >= instancia.ub()) {
+                    break;
+                }
+            }
             List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia, tempoDisponivel);
             if (rcl.isEmpty()) {
                 break;
@@ -305,6 +328,15 @@ public class ConstrutorRGRASP {
 
         // Fase 2: continuar agregando pedidos se melhorar estritamente o objetivo sem estourar UB
         while (tempoDisponivel.getAsBoolean() && solucao.viavel() && solucao.totalUnidades() < instancia.ub()) {
+            if (instanciaGrande()) {
+                saturarPedidosCobertos(solucao, tempoDisponivel);
+                if (solucao.viavel()) {
+                    melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
+                }
+                if (solucao.totalUnidades() >= instancia.ub()) {
+                    break;
+                }
+            }
             List<Integer> rcl = montarListaRestrita(solucao, pedidosComFalha, estrategia, tempoDisponivel);
             if (rcl.isEmpty()) {
                 break;
@@ -318,7 +350,6 @@ public class ConstrutorRGRASP {
 
             if (cobertura.completar(tentativa) && tentativa.totalUnidades() <= instancia.ub()) {
                 cobertura.removerRedundantes(tentativa);
-                cobertura.podarCorredoresIneficientes(tentativa);
                 if (tentativa.objetivo() > solucao.objetivo()) {
                     solucao = tentativa;
                     melhorViavel = melhorSolucaoViavel(melhorViavel, solucao);
@@ -359,6 +390,63 @@ public class ConstrutorRGRASP {
         registrarResultado(estrategia, solucao.objetivo());
 
         return solucao;
+    }
+
+    /**
+     * Indica se a instância deve usar o caminho otimizado para instâncias
+     * grandes (milhares de pedidos).
+     */
+    private boolean instanciaGrande() {
+        return instancia.numeroDePedidos() >= Parametros.LIMIAR_INSTANCIA_GRANDE;
+    }
+
+    /**
+     * Adiciona, em uma única passagem, todos os pedidos que já estão
+     * integralmente cobertos pelos corredores abertos e que ainda cabem no UB.
+     *
+     * <p>Como adicionar um pedido apenas aumenta a demanda, um pedido que não
+     * está coberto nesta passagem também não estará depois; por isso uma única
+     * varredura é suficiente. Isso evita abrir corredores novos enquanto ainda
+     * há demanda coberta disponível para saturar os corredores atuais.
+     *
+     * @param solucao         solução em construção (modificada in-place)
+     * @param tempoDisponivel verificação de prazo
+     */
+    private void saturarPedidosCobertos(Solucao solucao, BooleanSupplier tempoDisponivel) {
+        int numeroDePedidos = instancia.numeroDePedidos();
+        for (int pedido = 0; pedido < numeroDePedidos; pedido++) {
+            if ((pedido & 1023) == 0 && !tempoDisponivel.getAsBoolean()) {
+                return;
+            }
+            if (solucao.pedidoSelecionado(pedido)) {
+                continue;
+            }
+            int totalDoPedido = instancia.totalPorPedido(pedido);
+            if (totalDoPedido <= 0
+                    || solucao.totalUnidades() + totalDoPedido > instancia.ub()) {
+                continue;
+            }
+            if (!pedidoCoberto(solucao, pedido)) {
+                continue;
+            }
+            solucao.adicionarPedido(pedido);
+            if (solucao.totalUnidades() >= instancia.ub()) {
+                return;
+            }
+        }
+    }
+
+    /** Verifica se todos os itens de um pedido têm oferta suficiente na solução. */
+    private boolean pedidoCoberto(Solucao solucao, int pedido) {
+        int quantidadeDeItens = instancia.quantidadeDeItensDoPedido(pedido);
+        for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+            int item = instancia.itemDoPedido(pedido, posicao);
+            int quantidade = instancia.quantidadeDoItemDoPedido(pedido, posicao);
+            if (solucao.demandaPorItem(item) + quantidade > solucao.ofertaPorItem(item)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Solucao repararParaAtingirLB(
@@ -447,8 +535,24 @@ public class ConstrutorRGRASP {
             return List.of();
         }
 
-        List<Candidato> candidatos = new ArrayList<>();
-        for (int pedido = 0; pedido < instancia.numeroDePedidos() && tempoDisponivel.getAsBoolean(); pedido++) {
+        int numeroDePedidos = instancia.numeroDePedidos();
+        int limiteVarredura = Math.min(
+                numeroDePedidos, Parametros.MAX_CANDIDATOS_AVALIADOS_POR_PASSO);
+        int inicio = 0;
+        if (limiteVarredura < numeroDePedidos) {
+            inicio = (int) Math.floorMod(passoDeConstrucao, (long) numeroDePedidos);
+        }
+        passoDeConstrucao++;
+
+        List<Candidato> candidatos = new ArrayList<>(limiteVarredura);
+        for (int deslocamento = 0; deslocamento < limiteVarredura; deslocamento++) {
+            if (!tempoDisponivel.getAsBoolean()) {
+                return List.of();
+            }
+            int pedido = inicio + deslocamento;
+            if (pedido >= numeroDePedidos) {
+                pedido -= numeroDePedidos;
+            }
             if (solucao.pedidoSelecionado(pedido)) {
                 continue;
             }
@@ -470,6 +574,24 @@ public class ConstrutorRGRASP {
 
         if (candidatos.isEmpty()) {
             return List.of();
+        }
+
+        if (instancia.numeroDePedidos() >= Parametros.LIMIAR_INSTANCIA_GRANDE) {
+            List<Candidato> cobertos = null;
+            for (Candidato candidato : candidatos) {
+                if (!candidato.coberto()) {
+                    continue;
+                }
+                if (cobertos == null) {
+                    cobertos = new ArrayList<>();
+                }
+                cobertos.add(candidato);
+            }
+            // Satura os corredores já abertos antes de considerar pedidos que
+            // exigiriam abrir um novo corredor.
+            if (cobertos != null) {
+                candidatos = cobertos;
+            }
         }
 
         candidatos.sort(Comparator
@@ -566,7 +688,15 @@ public class ConstrutorRGRASP {
         double wSinergia = estrategia != null ? estrategia.pesoSinergia() : 1.0;
 
         double pontuacao = (wGanho * ganho) / (1.0 + wCusto * custo) + (wSinergia * sinergia);
-        return new Candidato(pedido, pontuacao);
+        boolean jaCoberto = custo == 0;
+        if (jaCoberto
+                && instancia.numeroDePedidos() >= Parametros.LIMIAR_INSTANCIA_GRANDE) {
+            // Em instâncias grandes, prioriza pedidos que já estão totalmente
+            // cobertos pelos corredores abertos: eles aumentam o objetivo sem
+            // abrir novos corredores.
+            pontuacao += BONUS_PEDIDO_JA_COBERTO;
+        }
+        return new Candidato(pedido, pontuacao, jaCoberto);
     }
 
     private void validarSolucao(Solucao solucao) {
@@ -593,6 +723,6 @@ public class ConstrutorRGRASP {
     }
 
     /** Pedido candidato com a pontuação já calculada. */
-    private record Candidato(int pedido, double pontuacao) {
+    private record Candidato(int pedido, double pontuacao, boolean coberto) {
     }
 }

@@ -9,7 +9,10 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import org.apache.commons.lang3.time.StopWatch;
 import org.sbpo2025.challenge.ChallengeSolution;
 
@@ -38,7 +41,6 @@ public class SolucionadorDeWave {
     private final int nItems;
     private final int waveSizeLB;
     private final int waveSizeUB;
-    private final CoberturaDeCorredores coberturaGlobal = new CoberturaDeCorredores();
     private Solucao melhorSolucao;
 
     /**
@@ -75,10 +77,11 @@ public class SolucionadorDeWave {
      * @throws IllegalStateException se nenhuma solução tiver sido registrada
      */
     public ChallengeSolution paraChallengeSolution() {
-        if (melhorSolucao == null) {
+        Solucao copia = melhorSolucao();
+        if (copia == null) {
             throw new IllegalStateException("Nenhuma solução disponível para conversão.");
         }
-        return paraChallengeSolution(melhorSolucao);
+        return paraChallengeSolution(copia);
     }
 
     /**
@@ -124,7 +127,6 @@ public class SolucionadorDeWave {
         if (solucao == null || !solucao.viavel()) {
             return;
         }
-        coberturaGlobal.podarCorredoresIneficientes(solucao);
         if (this.melhorSolucao == null || solucao.objetivo() > this.melhorSolucao.objetivo()) {
             this.melhorSolucao = solucao.copiar();
         }
@@ -224,7 +226,7 @@ public class SolucionadorDeWave {
         if (numThreads <= 1) {
             executarWorker(instancia, aleatorioBase, relogio, deadlineMs, true);
         } else {
-            ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+            ExecutorService executor = Executors.newFixedThreadPool(numThreads, new WaveThreadFactory());
             List<Future<?>> tarefas = new ArrayList<>(numThreads);
             for (int t = 0; t < numThreads; t++) {
                 final int threadId = t;
@@ -238,6 +240,7 @@ public class SolucionadorDeWave {
                 long tempoRestante = Math.max(100L, deadlineMs - relogio.getTime(TimeUnit.MILLISECONDS));
                 if (!executor.awaitTermination(tempoRestante + 500L, TimeUnit.MILLISECONDS)) {
                     executor.shutdownNow();
+                    executor.awaitTermination(200L, TimeUnit.MILLISECONDS);
                 }
             } catch (InterruptedException e) {
                 executor.shutdownNow();
@@ -246,17 +249,20 @@ public class SolucionadorDeWave {
         }
 
         // 4. Fallback 1: guloso determinístico se o R-GRASP não achou nada viável
-        if (melhorSolucao == null && tempoGlobalDisponivel(relogio)) {
-            CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
-            Solucao fallback = construirFallbackGuloso(instancia, cobertura, pedidosImpossiveis, relogio);
+        if (melhorSolucao() == null && tempoGlobalDisponivel(relogio, deadlineMs)) {
+            CoberturaDeCorredores cobertura = new CoberturaDeCorredores(
+                    instancia.numeroDePedidos() >= Parametros.LIMIAR_INSTANCIA_GRANDE);
+            Solucao fallback = construirFallbackGuloso(
+                    instancia, cobertura, pedidosImpossiveis, relogio, deadlineMs);
             if (fallback != null) {
                 registrarMelhorSolucao(fallback);
             }
         }
 
         // 5. Converter e retornar a melhor viável
-        if (melhorSolucao != null && melhorSolucao.viavel()) {
-            return paraChallengeSolution();
+        Solucao melhor = melhorSolucao();
+        if (melhor != null && melhor.viavel()) {
+            return paraChallengeSolution(melhor);
         }
 
         // Fallback 2: wave vazia quando LB = 0
@@ -268,6 +274,22 @@ public class SolucionadorDeWave {
     }
 
     /**
+     * Fábrica de threads daemon: a JVM pode encerrar assim que o framework
+     * escrever a saída, mesmo que uma iteração longa ainda esteja em execução.
+     */
+    private static final class WaveThreadFactory implements ThreadFactory {
+
+        private final AtomicInteger contador = new AtomicInteger();
+
+        @Override
+        public Thread newThread(Runnable tarefa) {
+            Thread thread = new Thread(tarefa, "wave-worker-" + contador.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        }
+    }
+
+    /**
      * Executa o ciclo contínuo de construção R-GRASP e busca local para uma thread de trabalho.
      */
     private void executarWorker(
@@ -276,14 +298,23 @@ public class SolucionadorDeWave {
             StopWatch relogio,
             long deadlineMs,
             boolean isMestra) {
-        CoberturaDeCorredores cobertura = new CoberturaDeCorredores();
+        boolean instanciaGrande = instancia.numeroDePedidos() >= Parametros.LIMIAR_INSTANCIA_GRANDE;
+        CoberturaDeCorredores cobertura = new CoberturaDeCorredores(instanciaGrande);
         ConstrutorRGRASP construtor = new ConstrutorRGRASP(instancia, cobertura, aleatorio);
         BuscaLocal busca = new BuscaLocal(instancia);
 
-        if (isMestra) {
+        long fatiaConstrucaoMs = calcularFatiaConstrucaoInicial(relogio, deadlineMs);
+
+        // Aquecimento determinístico apenas em instâncias pequenas/médias: em
+        // instâncias grandes uma única construção já consome toda a fatia, e a
+        // diversidade vem das threads paralelas.
+        if (isMestra && !instanciaGrande) {
             for (ConstrutorRGRASP.Estrategia est : ConstrutorRGRASP.Estrategia.values()) {
-                if (relogio.getTime(TimeUnit.MILLISECONDS) >= deadlineMs) break;
-                Solucao det = construtor.construir(null, est);
+                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
+                if (agora >= deadlineMs) break;
+                long fimConstrucao = Math.min(deadlineMs, agora + fatiaConstrucaoMs);
+                Solucao det = construtor.construir(null, est,
+                        () -> relogio.getTime(TimeUnit.MILLISECONDS) < fimConstrucao);
                 if (det != null && det.viavel()) {
                     cobertura.podarCorredoresIneficientes(det);
                     registrarMelhorSolucao(det);
@@ -298,6 +329,10 @@ public class SolucionadorDeWave {
         }
 
         do {
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
+
             Solucao solucaoConstruida = null;
             ConstrutorRGRASP.Estrategia estrategia = null;
 
@@ -314,8 +349,25 @@ public class SolucionadorDeWave {
 
             if (solucaoConstruida == null) {
                 // Construção Aisle-Centric com R-GRASP para diversificação global
+                long agora = relogio.getTime(TimeUnit.MILLISECONDS);
+                if (agora >= deadlineMs) break;
+                long fimConstrucao = Math.min(deadlineMs, agora + fatiaConstrucaoMs);
                 estrategia = construtor.selecionarEstrategia(aleatorio);
-                solucaoConstruida = construtor.construir(aleatorio, estrategia);
+                final long limiteConstrucao = fimConstrucao;
+                solucaoConstruida = construtor.construir(aleatorio, estrategia,
+                        () -> relogio.getTime(TimeUnit.MILLISECONDS) < limiteConstrucao);
+
+                if (solucaoConstruida == null || !solucaoConstruida.viavel()) {
+                    long restante = Math.max(0L, deadlineMs - relogio.getTime(TimeUnit.MILLISECONDS));
+                    if (restante > 0L) {
+                        fatiaConstrucaoMs = Math.min(
+                                Math.max(
+                                        (long) (fatiaConstrucaoMs
+                                                * Parametros.FATOR_CRESCIMENTO_FATIA_CONSTRUCAO),
+                                        2_000L),
+                                restante);
+                    }
+                }
             }
 
             if (solucaoConstruida != null && solucaoConstruida.viavel()) {
@@ -342,7 +394,18 @@ public class SolucionadorDeWave {
             // Atualização dos pesos reativos do R-GRASP
             construtor.atualizarPesos();
 
-        } while (relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
+        } while (!Thread.currentThread().isInterrupted()
+                && relogio.getTime(TimeUnit.MILLISECONDS) < deadlineMs);
+    }
+
+    /**
+     * Fatia inicial de tempo por construção: parte do orçamento restante,
+     * limitada por {@link Parametros#TEMPO_MAX_CONSTRUCAO_MS}.
+     */
+    private long calcularFatiaConstrucaoInicial(StopWatch relogio, long deadlineMs) {
+        long restante = Math.max(1L, deadlineMs - relogio.getTime(TimeUnit.MILLISECONDS));
+        long fracao = (long) (restante * Parametros.FRACAO_ORCAMENTO_POR_CONSTRUCAO);
+        return Math.max(1_000L, Math.min(Parametros.TEMPO_MAX_CONSTRUCAO_MS, fracao));
     }
 
     // ── Pré-processamento de pedidos impossíveis ────────────────────────
@@ -439,15 +502,14 @@ public class SolucionadorDeWave {
     // ── Controle de tempo ───────────────────────────────────────────────
 
     /**
-     * Verifica se ainda há tempo global disponível, considerando a margem de
-     * segurança para escrita da saída.
+     * Verifica se ainda há tempo disponível antes do prazo real da execução.
      *
      * @param cronometro cronômetro em uso
-     * @return {@code true} se o tempo decorrido está abaixo do limite global
+     * @param deadlineMs instante limite, em milissegundos do cronômetro
+     * @return {@code true} se o tempo decorrido ainda é menor que o limite
      */
-    private boolean tempoGlobalDisponivel(StopWatch cronometro) {
-        long decorrido = cronometro.getTime(TimeUnit.MILLISECONDS);
-        return decorrido < (Parametros.TEMPO_LIMITE_MS - Parametros.MARGEM_SEGURANCA_MS);
+    private boolean tempoGlobalDisponivel(StopWatch cronometro, long deadlineMs) {
+        return cronometro.getTime(TimeUnit.MILLISECONDS) < deadlineMs;
     }
 
     // ── Fallback guloso determinístico ──────────────────────────────────
@@ -464,18 +526,20 @@ public class SolucionadorDeWave {
      * @param cobertura          estratégia de cobertura de corredores
      * @param pedidosImpossiveis pedidos a ignorar
      * @param cronometro         cronômetro em uso
+     * @param deadlineMs         instante limite, em milissegundos do cronômetro
      * @return solução viável, ou {@code null} se não for possível
      */
     private Solucao construirFallbackGuloso(
             Instancia instancia,
             CoberturaDeCorredores cobertura,
             boolean[] pedidosImpossiveis,
-            StopWatch cronometro) {
+            StopWatch cronometro,
+            long deadlineMs) {
 
         Solucao solucao = new Solucao(instancia);
 
         for (int pedido = 0;
-                pedido < instancia.numeroDePedidos() && tempoGlobalDisponivel(cronometro);
+                pedido < instancia.numeroDePedidos() && tempoGlobalDisponivel(cronometro, deadlineMs);
                 pedido++) {
             if (pedidosImpossiveis[pedido]) {
                 continue;

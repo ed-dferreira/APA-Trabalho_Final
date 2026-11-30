@@ -11,6 +11,27 @@ package org.sbpo2025.challenge.core;
 public class CoberturaDeCorredores {
 
     /**
+     * Quando verdadeiro, a seleção de corredores soma ao ganho imediato de
+     * déficit o potencial residual do corredor (demanda ainda não atendida).
+     * Usado em instâncias grandes, onde escolher corredores com boa cobertura
+     * futura evita abrir dezenas de corredores redundantes.
+     */
+    private final boolean usarPotencial;
+
+    /** Cobertura padrão, guiada apenas pelo déficit imediato. */
+    public CoberturaDeCorredores() {
+        this(false);
+    }
+
+    /**
+     * @param usarPotencial se {@code true}, considera também o potencial
+     *                      residual de cada corredor na escolha
+     */
+    public CoberturaDeCorredores(boolean usarPotencial) {
+        this.usarPotencial = usarPotencial;
+    }
+
+    /**
      * Adiciona corredores até que a oferta cubra a demanda de todos os itens
      * da solução.
      *
@@ -35,7 +56,7 @@ public class CoberturaDeCorredores {
             throw new IllegalArgumentException("A solução não pode ser nula.");
         }
 
-        while (existeDeficit(solucao)) {
+        while (solucao.temDeficit()) {
             int corredor = selecionarMelhorCorredor(solucao);
             if (corredor < 0) {
                 return false;
@@ -86,16 +107,6 @@ public class CoberturaDeCorredores {
         } while (removeuCorredor);
     }
 
-    private boolean existeDeficit(Solucao solucao) {
-        Instancia instancia = solucao.instancia();
-        for (int item = 0; item < instancia.nItens(); item++) {
-            if (solucao.demandaPorItem(item) > solucao.ofertaPorItem(item)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Verifica se a remoção de um corredor deixou algum de seus itens sem
      * cobertura. Itens fora do corredor não têm a oferta alterada.
@@ -121,7 +132,7 @@ public class CoberturaDeCorredores {
     private int selecionarMelhorCorredor(Solucao solucao) {
         Instancia instancia = solucao.instancia();
         int numeroDeCorredores = instancia.numeroDeCorredores();
-        int[] pontuacoes = new int[numeroDeCorredores];
+        int[] ganhos = new int[numeroDeCorredores];
         boolean[] candidatoAvaliado = new boolean[numeroDeCorredores];
         int[] candidatos = new int[numeroDeCorredores];
         int quantidadeDeCandidatos = 0;
@@ -137,16 +148,20 @@ public class CoberturaDeCorredores {
                     continue;
                 }
                 candidatoAvaliado[corredor] = true;
-                pontuacoes[corredor] = pontuarCorredor(corredor, solucao);
+                ganhos[corredor] = pontuarCorredor(corredor, solucao);
                 candidatos[quantidadeDeCandidatos++] = corredor;
             }
         }
 
         int melhorCorredor = -1;
-        int melhorPontuacao = 0;
+        long melhorPontuacao = 0;
         for (int posicao = 0; posicao < quantidadeDeCandidatos; posicao++) {
             int corredor = candidatos[posicao];
-            int pontuacao = pontuacoes[corredor];
+            long pontuacao = ganhos[corredor];
+            if (usarPotencial) {
+                pontuacao += (long) (Parametros.PESO_POTENCIAL_CORREDOR
+                        * potencialResidual(corredor, solucao));
+            }
             if (pontuacao <= 0) {
                 continue;
             }
@@ -157,6 +172,27 @@ public class CoberturaDeCorredores {
             }
         }
         return melhorCorredor;
+    }
+
+    /**
+     * Potencial residual de um corredor: para cada item, o menor valor entre a
+     * quantidade disponível no corredor e a demanda ainda não selecionada.
+     * Serve para preferir corredores que cobrem muitos pedidos futuros.
+     */
+    private long potencialResidual(int corredor, Solucao solucao) {
+        Instancia instancia = solucao.instancia();
+        long potencial = 0;
+        int quantidadeDeItens = instancia.quantidadeDeItensDoCorredor(corredor);
+        for (int posicao = 0; posicao < quantidadeDeItens; posicao++) {
+            int item = instancia.itemDoCorredor(corredor, posicao);
+            long pendente = instancia.demandaTotalPorItem(item) - solucao.demandaPorItem(item);
+            if (pendente <= 0) {
+                continue;
+            }
+            int quantidadeNoCorredor = instancia.quantidadeDoItemDoCorredor(corredor, posicao);
+            potencial += Math.min(quantidadeNoCorredor, pendente);
+        }
+        return potencial;
     }
 
     /**
