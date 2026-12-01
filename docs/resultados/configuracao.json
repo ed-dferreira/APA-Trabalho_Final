@@ -1,0 +1,32 @@
+{
+  "gerado_em": "2026-12-01T07:19:30",
+  "argumentos": {
+    "datasets": [
+      "a",
+      "b",
+      "x"
+    ],
+    "tempos_s": [
+      10.0,
+      30.0,
+      50.0,
+      600.0
+    ],
+    "matriz_completa": true,
+    "repeticoes": 1,
+    "limite_instancia": 0,
+    "xmx": "16g",
+    "margem_ms": null,
+    "timeout_externo_s": 605,
+    "pular_testes": false
+  },
+  "ambiente": {
+    "plataforma": "Linux-7.3.6-200.fc44.x86_64-x86_64-with-glibc2.43",
+    "python": "3.14.10",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+    "nucleos": 24
+  },
+  "validacao": "checker.py oficial",
+  "total_execucoes": 200,
+  "execucoes_viaveis": 200
+}
