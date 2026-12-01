@@ -50,12 +50,13 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
    - Cálculo prévio de demandas totais e oferta útil por corredor.
 
 2. **Construção Aisle-Centric com R-GRASP Reativo (`ConstrutorRGRASP.java`):**
-   - Construção gulosa randomizada baseada em Lista Restrita de Candidatos (RCL).
-   - Pontuação dinâmica dos pedidos combinando ganho de unidades com a necessidade de inserção de novos corredores.
+   - Construção gulosa randomizada baseada em Lista Restrita de Candidatos (RCL), com avaliação em janela rotativa (até `3_000` candidatos por passo) para viabilizar instâncias com dezenas de milhares de pedidos.
+   - Pontuação dinâmica dos pedidos combinando ganho de unidades com a necessidade de inserção de novos corredores; em instâncias grandes ($\ge 5\,000$ pedidos), satura previamente pedidos já cobertos pelos corredores abertos.
    - Adaptação reativa de pesos com base no histórico recente de qualidade das soluções geradas.
 
-3. **Cobertura Dinâmica e Poda de Corredores (`CoberturaDeCorredores.java`):**
-   - Cobertura incremental sob demanda: inclusão dos corredores com maior estoque útil para sanar déficits de itens.
+3. **Cobertura Dinâmica e Poda de Corredores (`CoberturaDeCorredores.java` e `Solucao.java`):**
+   - Verificação incremental de déficit total e viabilidade em $O(1)$ (`deficitTotal` em `Solucao.java`).
+   - Cobertura incremental sob demanda: inclusão dos corredores com maior estoque útil para sanar déficits de itens (somando o potencial residual sobre o backlog restante em instâncias grandes).
    - Remoção de corredores redundantes após ajustes na wave.
    - **Poda Atômica de Corredores Ineficientes (`podarCorredoresIneficientes`):** Operador de ordem superior que elimina conjuntamente um corredor e os pedidos dependentes dele sempre que a remoção elevar estritamente a produtividade ($U / |A|$) mantendo a viabilidade.
 
@@ -67,10 +68,10 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
    - Mecanismos de perturbação e *kick* (ILS) com penalização de frequência e fechamento forçado de corredores.
 
 5. **Paralelismo Multi-Thread e Controle de Tempo (`SolucionadorDeWave.java`):**
-   - **Thread Mestra com Aquecimento Determinístico:** A Thread 0 executa inicialmente todas as estratégias construtivas sem aleatoriedade, garantindo um baseline imediato de alta qualidade antes das buscas estocásticas.
-   - Exploração simultânea por múltiplos workers independentes com geradores próprios (`SplittableRandom`).
+   - **Thread Mestra com Aquecimento Determinístico:** Em instâncias pequenas e médias ($< 5\,000$ pedidos), a Thread 0 executa inicialmente todas as estratégias construtivas sem aleatoriedade, garantindo um baseline imediato antes das buscas estocásticas.
+   - Exploração simultânea por múltiplos workers independentes (threads *daemon*) com geradores próprios (`SplittableRandom`).
+   - Controle real de prazo (`deadlineMs`) com fatia de tempo adaptativa para a construção R-GRASP e margem de segurança para persistência da resposta.
    - Compartilhamento thread-safe da melhor solução global encontrada.
-   - Verificação rigorosa do tempo limite da instância com margem de segurança para persistência da resposta.
 
 ---
 
@@ -82,6 +83,7 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
 |-- mvnw, mvnw.cmd             # Maven Wrapper
 |-- checker.py                 # Validador oficial de viabilidade e funcao objetivo
 |-- run_challenge.py           # Script oficial para execucao em lote e benchmarks
+|-- run_all_scenarios.py       # Automacao da matriz de experimentos e relatorios
 |-- requirements.txt           # Dependencias Python (numpy)
 |-- datasets/                  # Instancias de teste fornecidas pelo desafio
 |   |-- a/                     # Dataset A (20 instancias)
@@ -90,7 +92,12 @@ A solução foi estruturada no pacote `org.sbpo2025.challenge.core` seguindo uma
 |-- best_solutions/            # Melhores solucoes conhecidas da competicao SBPO
 |   `-- best_objectives.csv    # Valores de referencia para comparacao de gap
 |-- docs/                      # Documentacao tecnica do projeto
-|   |-- relatorio_resultados.md # Relatorio consolidado dos melhores objetivos nos Datasets A, B e X
+|   |-- resultados/            # Matriz consolidada de experimentos (10s, 30s, 50s e 600s)
+|   |   |-- relatorio_experimentos.md # Relatorio completo por cenario e instancia
+|   |   |-- resumo_por_cenario.csv    # Metricas agregadas por cenario e dataset
+|   |   |-- experimentos.csv          # Registro detalhado de todas as execucoes
+|   |   `-- configuracao.json         # Parametros e ambiente da rodada
+|   |-- relatorio_resultados.md # Relatorio anterior dos melhores objetivos (10s a 50s)
 |   |-- contrato_problema.md   # Especificacao formal do problema e restricoes
 |   |-- ambiente_build.md      # Registro do ambiente de execucao e compilacao
 |   |-- referencia_desempenho.md # Analise dos datasets e objetivos de referencia
@@ -180,6 +187,9 @@ validador interno equivalente caso contrário) e compara o objetivo com
 # Validação rápida (2 instâncias do dataset A, 10 s)
 python3 run_all_scenarios.py --datasets a --tempos 10 --limite-instancia 2
 
+# Matriz completa em todos os datasets (10 s, 30 s, 50 s e 600 s), retomando execuções
+python3 run_all_scenarios.py --matriz-completa --retomar
+
 # Matriz reduzida em todos os datasets (10 s, 30 s e 50 s), 3 repetições
 python3 run_all_scenarios.py --tempos 10 30 50 --repeticoes 3
 
@@ -195,8 +205,8 @@ Os artefatos são gravados em `docs/resultados/`:
 - `experimentos.csv` — uma linha por execução (objetivo, referência, acurácia, gap, tempo, viabilidade);
 - `resumo_por_cenario.csv` — agregados por cenário e dataset;
 - `relatorio_experimentos.md` — relatório em Markdown com detalhamento por instância;
-- `solucoes/` e `logs/` — arquivos de solução e logs de cada execução;
-- `configuracao.json` — parâmetros e ambiente usados na rodada.
+- `configuracao.json` — parâmetros e ambiente usados na rodada;
+- `solucoes/` e `logs/` — arquivos de solução e logs de cada execução (gerados localmente durante a execução).
 
 > **Acurácia** = `100 × objetivo / referência oficial`. Repetições são
 > recomendadas porque o solver é estocástico.
@@ -209,7 +219,8 @@ Os artefatos são gravados em `docs/resultados/`:
 
 ## Documentação Complementar
 
-- [Relatório Consolidado de Resultados](docs/relatorio_resultados.md): Avaliação empírica detalhada dos melhores objetivos obtidos nos Datasets A, B e X sob orçamentos de tempo reduzidos (10s a 50s).
+- [Relatório Completo de Experimentos (10s a 600s)](docs/resultados/relatorio_experimentos.md): Matriz completa de experimentos nos Datasets A, B e X (200 execuções validadas com o `checker.py` oficial, incluindo o orçamento oficial de 600s).
+- [Relatório Consolidado de Resultados (10s a 50s)](docs/relatorio_resultados.md): Avaliação empírica anterior dos melhores objetivos obtidos nos Datasets A, B e X sob orçamentos de tempo reduzidos.
 - [Contrato do Problema](docs/contrato_problema.md): Definição de entradas, saídas, função objetivo e restrições detalhadas.
 - [Ambiente de Build e Execução](docs/ambiente_build.md): Especificações das versões de ferramentas, hardware e comandos validados.
 - [Referência de Desempenho](docs/referencia_desempenho.md): Análise dos datasets A, B e X com os melhores valores conhecidos.
