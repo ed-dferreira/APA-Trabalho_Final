@@ -108,6 +108,9 @@ para cada item i: unidades pedidas pelos pedidos da wave ≤ unidades disponíve
 
 | Recurso | Caminho |
 | --- | --- |
+| Contrato congelado de entrada, saída, objetivo e restrições | `docs/contrato_problema.md` |
+| Referência de desempenho e metas (datasets A, B, X) | `docs/referencia_desempenho.md` |
+| Ambiente de build e execução (versões e comandos) | `docs/ambiente_build.md` |
 | Decisão de arquitetura que guia a solução | `docs/adr/base_a_ser_seguida.md` |
 | Descrição oficial do problema | `docs/pt_problem_description.pdf` |
 | Regulamento | `docs/pt_challenge_rules.pdf` |
@@ -117,6 +120,11 @@ para cada item i: unidades pedidas pelos pedidos da wave ≤ unidades disponíve
 
 O `checker.py` é a fonte de verdade para viabilidade e valor objetivo. Se o
 código e o checker discordarem, o código está errado.
+
+Antes de implementar qualquer lógica, leia `docs/contrato_problema.md`. Ele
+fixa o formato de entrada e saída, a função objetivo, as três famílias de
+restrições e os casos de borda. Alterações no contrato exigem autorização
+explícita do humano, pois `docs/` é somente leitura pela seção 2.2.
 
 ---
 
@@ -369,8 +377,11 @@ a saída.
 ### 7.1 Compilar
 
 ```bash
-mvn -q clean package
+./mvnw -q clean package
 ```
+
+Alternativa com Maven global: `mvn -q clean package`. O `run_challenge.py` chama
+`mvn` diretamente; mantenha o Maven no `PATH` para usá-lo.
 
 ### 7.2 Executar uma instância
 
@@ -407,7 +418,8 @@ Critérios:
 
 ## 8. Fluxo de trabalho do agente
 
-1. **Ler** este `AGENTS.md` e `docs/adr/base_a_ser_seguida.md`.
+1. **Ler** este `AGENTS.md`, `docs/contrato_problema.md` e
+   `docs/adr/base_a_ser_seguida.md`.
 2. **Explorar** o repositório e confirmar o estado atual antes de propor
    mudanças. Não presuma o conteúdo de arquivos.
 3. **Planejar** em português, em poucos passos, citando os arquivos que serão
@@ -437,6 +449,40 @@ Critérios:
 - usar seed fixa como muleta para estabilidade;
 - copiar soluções de `best_solutions/` como saída do programa;
 - declarar sucesso sem rodar a verificação.
+
+### 8.3 Conventional Commits
+
+Todo commit deve seguir o padrão
+[Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+<tipo>(<escopo opcional>): <descrição>
+```
+
+Regras:
+
+- A descrição é escrita em português, no imperativo, com inicial minúscula e
+  sem ponto final.
+- Use um único tipo por commit: `feat`, `fix`, `docs`, `style`, `refactor`,
+  `perf`, `test`, `build`, `ci`, `chore` ou `revert`.
+- O escopo é opcional e identifica a parte alterada, por exemplo `core`,
+  `cobertura`, `solucao`, `instancia` ou `agentes`.
+- Cada commit deve conter uma mudança lógica e coesa; evite misturar refatoração,
+  correção e funcionalidade no mesmo commit.
+- Mudanças incompatíveis usam `!` após o tipo ou o escopo e um rodapé
+  `BREAKING CHANGE:` com a explicação.
+- Não use mensagens genéricas como `update`, `changes`, `wip` ou `ajustes`.
+
+Exemplos:
+
+```text
+feat(cobertura): adiciona seleção de corredores por déficit
+fix(solucao): impede oferta negativa ao remover corredor
+refactor(core): extrai cálculo de déficit para método privado
+test(core): cobre desempate pelo menor índice de corredor
+docs(agentes): padroniza mensagens de commit
+chore(build): atualiza wrapper do Maven
+```
 
 ---
 

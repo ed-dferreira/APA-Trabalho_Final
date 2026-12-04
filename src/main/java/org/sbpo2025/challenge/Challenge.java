@@ -21,8 +21,7 @@ public class Challenge {
     private int waveSizeUB;
 
     public void readInput(String inputFilePath) {
-        try {
-            BufferedReader reader = new BufferedReader(new FileReader(inputFilePath));
+        try (BufferedReader reader = new BufferedReader(new FileReader(inputFilePath))) {
             String line = reader.readLine();
             String[] firstLine = line.split(" ");
             int nOrders = Integer.parseInt(firstLine[0]);
@@ -45,8 +44,6 @@ public class Challenge {
             String[] bounds = line.split(" ");
             waveSizeLB = Integer.parseInt(bounds[0]);
             waveSizeUB = Integer.parseInt(bounds[1]);
-
-            reader.close();
         } catch (IOException e) {
             System.err.println("Error reading input from " + inputFilePath);
             e.printStackTrace();
@@ -74,8 +71,7 @@ public class Challenge {
             System.err.println("Solution not found");
             return;
         }
-        try {
-            BufferedWriter writer = new BufferedWriter(new FileWriter(outputFilePath));
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(outputFilePath))) {
             var orders = challengeSolution.orders();
             var aisles = challengeSolution.aisles();
 
@@ -99,9 +95,7 @@ public class Challenge {
                 writer.newLine();
             }
 
-            writer.close();
             System.out.println("Output written to " + outputFilePath);
-
         } catch (IOException e) {
             System.err.println("Error writing output to " + outputFilePath);
             e.printStackTrace();

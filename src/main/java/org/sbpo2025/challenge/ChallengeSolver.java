@@ -27,9 +27,12 @@ public class ChallengeSolver {
     }
 
     public ChallengeSolution solve(StopWatch stopWatch) {
-        // Implement your solution here
-        return null;
+        return new org.sbpo2025.challenge.core.SolucionadorDeWave(
+                orders, aisles, nItems, waveSizeLB, waveSizeUB
+        ).resolver(stopWatch);
     }
+        
+
 
     /*
      * Get the remaining time in seconds
